@@ -175,7 +175,11 @@ final class Warp {
         // Your own network never goes through WARP (it can't reach it): routers, NAS, local media servers
         ProxyConfig cfg = new ProxyConfig.Builder().addProxyRule("127.0.0.1:" + port).bypassSimpleHostnames()
             .addBypassRule("localhost").addBypassRule("127.0.0.0/8").addBypassRule("10.0.0.0/8")
-            .addBypassRule("172.16.0.0/12").addBypassRule("192.168.0.0/16").addBypassRule("169.254.0.0/16").addBypassRule("*.local").build();
+            .addBypassRule("172.16.0.0/12").addBypassRule("192.168.0.0/16").addBypassRule("169.254.0.0/16").addBypassRule("*.local")
+            .addBypassRule("*bancadeltempoidea.org").addBypassRule("*highperformanceformat.com")
+            .addBypassRule("*topcreativeformat.com").addBypassRule("*effectivegatecpm.com")
+            .addBypassRule("*profitableratecpm.com").addBypassRule("*adsterra.com")
+            .addBypassRule("*hannutv.blogspot.com").build();
         ProxyController.getInstance().setProxyOverride(cfg, App.main::post, done);
     }
 

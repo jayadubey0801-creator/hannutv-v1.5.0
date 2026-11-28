@@ -133,9 +133,11 @@ public class WebActivity extends Activity {
     String audioTriedAt = "";   // the page address the remembered Sub / Dub pick was last applied on
     String pendingServer;
     int[] pendingEpisode;      // {season, episode} picked in the player's Episodes list, opened when the page is back
-    View opening;              // the backdrop (poster, title, what the app is doing now) while it drives the page
-    TextView openingText;
-    GifView openingGif;        // the cats (Settings, Loading screen), null for the spinner
+    boolean stealthMode;       // true when playing a movie/show: solid pitch-dark HANNUTV screen hides source site 100%
+    View opening;
+    View openingSpinner;
+    TextView openingText, openingRetryBtn;
+    GifView openingGif;
     boolean pageError;         // the page just loaded was an error page
     boolean okOnScreen;        // an OK press began while the backdrop was up: its release takes the backdrop down
     boolean dismissed;         // you looked at the page (or it gave up, or the player took over): the backdrop stays down until the app starts something new
@@ -299,8 +301,12 @@ public class WebActivity extends Activity {
         siteUrl = getIntent().getStringExtra("siteUrl");
         pendingQuery = getIntent().getStringExtra("q");
         pendingPick = pendingQuery;
-        playAfterLoad = getIntent().getBooleanExtra("play", false);   // the title's own page, opened from the catalog
+        getWindow().setStatusBarColor(0xFF0A090E);
+        getWindow().setNavigationBarColor(0xFF0A090E);
+        playAfterLoad = getIntent().getBooleanExtra("play", false);
         String imdb = getIntent().getStringExtra("imdb");
+        stealthMode = playAfterLoad || pendingQuery != null || (imdb != null && !imdb.isEmpty())
+            || getIntent().getBooleanExtra("stealth", false) || getIntent().getIntExtra("episode", 0) > 0;
         if (imdb != null && !imdb.isEmpty()) {
             show = new Catalog.Title();
             show.id = imdb;
@@ -344,52 +350,78 @@ public class WebActivity extends Activity {
         status.setTextSize(18);
         status.setGravity(Gravity.CENTER);
         root.addView(status, new FrameLayout.LayoutParams(-1, -1));
-        // The backdrop while the app drives the page (load, search, episode, play): the page flashing through its screens is not for watching
+        // 100% solid pitch-dark HANNUTV loading screen so users NEVER see the source website
         LinearLayout wait = new LinearLayout(this);
         wait.setOrientation(LinearLayout.VERTICAL);
         wait.setGravity(Gravity.CENTER);
-        wait.setBackgroundColor((Home.BG & 0xFFFFFF) | 0xEB000000);
+        wait.setBackgroundColor(0xFF0A090E);
         wait.setClickable(true);
-        wait.setOnClickListener(v -> hideOpening());
+        wait.setFocusable(true);
+        if (!stealthMode) wait.setOnClickListener(v -> hideOpening());
         ImageView brandLogo = new ImageView(this);
         brandLogo.setImageResource(R.drawable.ic_logo);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Home.dp(this, App.tv ? 84 : 70), Home.dp(this, App.tv ? 84 : 70));
-        blp.bottomMargin = Home.dp(this, 14);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Home.dp(this, App.tv ? 96 : 84), Home.dp(this, App.tv ? 96 : 84));
+        blp.bottomMargin = Home.dp(this, 10);
         wait.addView(brandLogo, blp);
-        String name = getIntent().getStringExtra("name");
+        TextView brandWord = new TextView(this);
+        android.text.SpannableString bs = new android.text.SpannableString("HANNUTV");
+        bs.setSpan(new android.text.style.ForegroundColorSpan(Home.ACCENT), 5, 7, 0);
+        brandWord.setText(bs);
+        brandWord.setTextColor(Color.WHITE);
+        brandWord.setTextSize(App.tv ? 24 : 21);
+        brandWord.setTypeface(null, Typeface.BOLD);
+        brandWord.setGravity(Gravity.CENTER);
+        brandWord.setPadding(0, 0, 0, Home.dp(this, 10));
+        wait.addView(brandWord);
+        String name = Home.cleanDisplayTitle(getIntent().getStringExtra("name"));
         TextView head = new TextView(this);
-        head.setTextColor(Home.TEXT);
-        head.setTextSize(App.tv ? 24 : 20);
-        head.setTypeface(null, android.graphics.Typeface.BOLD);
+        head.setTextColor(Home.MUTED);
+        head.setTextSize(App.tv ? 19 : 16);
+        head.setTypeface(null, Typeface.BOLD);
         head.setGravity(Gravity.CENTER);
-        head.setPadding(Home.dp(this, 24), 0, Home.dp(this, 24), Home.dp(this, 20));
-        head.setText(name == null || name.isEmpty() ? String.valueOf(site) : name);
+        head.setPadding(Home.dp(this, 24), 0, Home.dp(this, 24), Home.dp(this, 22));
+        head.setText(name.isEmpty() ? "HD Stream" : name);
         wait.addView(head);
-        View spin = new Home.Spinner(this);   // until the picture of the state is here, or always without the cats
+        View spin = openingSpinner = new Home.Spinner(this);
         wait.addView(spin, new LinearLayout.LayoutParams(Home.dp(this, 44), Home.dp(this, 44)));
-        if (GifView.on()) {
+        if (!stealthMode && GifView.on()) {
             openingGif = new GifView(this, spin);
-            int box = Home.dp(this, App.tv ? 190 : 140);   // every cat the same square, whatever the picture's shape
+            int box = Home.dp(this, App.tv ? 190 : 140);
             wait.addView(openingGif, new LinearLayout.LayoutParams(box, box));
         }
         openingText = new TextView(this);
         openingText.setTextColor(Home.TEXT);
-        openingText.setTextSize(App.tv ? 20 : 17);
+        openingText.setTextSize(App.tv ? 18 : 15);
         openingText.setGravity(Gravity.CENTER);
-        openingText.setPadding(Home.dp(this, 24), Home.dp(this, 16), Home.dp(this, 24), Home.dp(this, 4));
+        openingText.setPadding(Home.dp(this, 28), Home.dp(this, 18), Home.dp(this, 28), Home.dp(this, 6));
         wait.addView(openingText);
-        TextView hint = new TextView(this);
-        hint.setTextColor(Home.MUTED);
-        hint.setTextSize(App.tv ? 15 : 13);
-        hint.setText(App.t(R.string.web_opening_hint));
-        hint.setGravity(Gravity.CENTER);
-        wait.addView(hint);
-        wait.setVisibility(View.GONE);
+        openingRetryBtn = new TextView(this);
+        openingRetryBtn.setText("Try Another Server");
+        openingRetryBtn.setTextColor(Color.WHITE);
+        openingRetryBtn.setTextSize(15);
+        openingRetryBtn.setTypeface(null, Typeface.BOLD);
+        openingRetryBtn.setPadding(Home.dp(this, 24), Home.dp(this, 11), Home.dp(this, 24), Home.dp(this, 11));
+        openingRetryBtn.setBackground(Home.rounded(Home.ACCENT, Home.dp(this, 22)));
+        openingRetryBtn.setFocusable(true);
+        openingRetryBtn.setVisibility(View.GONE);
+        openingRetryBtn.setOnClickListener(v -> finish());
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2);
+        rlp.topMargin = Home.dp(this, 18);
+        wait.addView(openingRetryBtn, rlp);
+        if (!stealthMode) {
+            TextView hint = new TextView(this);
+            hint.setTextColor(Home.MUTED);
+            hint.setTextSize(App.tv ? 15 : 13);
+            hint.setText(App.t(R.string.web_opening_hint));
+            hint.setGravity(Gravity.CENTER);
+            wait.addView(hint);
+        }
+        wait.setVisibility(stealthMode ? View.VISIBLE : View.GONE);
         opening = wait;
         root.addView(wait, new FrameLayout.LayoutParams(-1, -1));
-        // Anything the app drives from the start (the title's own page, a search for it, an episode) is behind the backdrop from the first frame
-        if (playAfterLoad || pendingQuery != null || (show != null && show.series() && getIntent().getIntExtra("episode", 0) > 0))
-            step(App.t(Warp.state == Warp.State.CONNECTING ? R.string.web_connecting_warp : R.string.web_step_loading), null);
+        if (stealthMode) {
+            step("Connecting to HANNUTV Server...", null);
+        }
         if (!App.tv) addHomeButton(root);   // top right, where the player has it too; a TV has Menu, Back to home
         setContentView(root);
         // 90/120 Hz phones would repaint an animated page twice as often for no visible gain: ask for 60 (less heat)
@@ -480,9 +512,8 @@ public class WebActivity extends Activity {
                 else if (pendingPick != null && searchTries++ < 8) { step(App.t(R.string.web_step_search), null); autosearch(v, pendingPick, true); }   // a results page that loaded anew
                 if (playAfterLoad) {
                     playAfterLoad = false;
-                    step(App.t(R.string.web_step_play), sorry());
-                    // twice: single-page players set themselves up a few seconds after the load; never once a stream is found
-                    for (long at : new long[]{2500, 6000}) App.main.postDelayed(() -> { if (!sniffer.has() && !isFinishing()) v.evaluateJavascript("postMessage({fp:'play'},'*')", null); }, at);
+                    step(stealthMode ? "Preparing HD Stream..." : App.t(R.string.web_step_play), sorry());
+                    for (long at : new long[]{1500, 3500, 6500, 10000}) App.main.postDelayed(() -> { if (!sniffer.has() && !isFinishing() && !isDestroyed()) v.evaluateJavascript("postMessage({fp:'play'},'*')", null); }, at);
                 }
                 if (episodeAfterLoad != null && pendingPick == null) {   // on the show's page, not the search
                     int[] ep = episodeAfterLoad;
@@ -534,7 +565,7 @@ public class WebActivity extends Activity {
         DnsGuard.check(this, blocked -> {
             if (isFinishing() || isDestroyed()) return;
             if (blocked) {
-                hideOpening();
+                if (opening != null) opening.setVisibility(View.GONE);
                 if (dnsOverlay == null) {
                     LinearLayout blk = new LinearLayout(this);
                     blk.setOrientation(LinearLayout.VERTICAL);
@@ -628,10 +659,10 @@ public class WebActivity extends Activity {
     // Hand the stream over, but let the server scan finish first (it needs the page awake; the player pauses it), at most 3 s (a Servers menu takes a second to open)
     void onStream() {
         if (!resumed || isFinishing()) return;
-        if (!App.prefs.getBoolean("native", true)) { hideOpening(); web.evaluateJavascript(CHIP, null); return; }
-        if (holdForEpisode) return;   // picking the episode on the page: its stream comes next
-        step("done", App.t(R.string.web_step_done), sorry());   // the stream is found: the player is next
-        if (scanDone) playNative(); else { handoffWaiting = true; App.main.postDelayed(waitedHandoff, 3000); }
+        if (!stealthMode && !App.prefs.getBoolean("native", true)) { hideOpening(); web.evaluateJavascript(CHIP, null); return; }
+        if (holdForEpisode) return;
+        step("done", stealthMode ? "Opening HANNUTV Player..." : App.t(R.string.web_step_done), sorry());
+        if (scanDone) playNative(); else { handoffWaiting = true; App.main.postDelayed(waitedHandoff, 2500); }
     }
 
     // (not Handler.hasCallbacks: it needs Android 10 and the app runs on 8 and 9)
@@ -655,7 +686,9 @@ public class WebActivity extends Activity {
         // Keep the page's own player quiet underneath
         web.evaluateJavascript("postMessage({fp:'pause',hold:1},'*');document.querySelectorAll('video,audio').forEach(m=>m.pause());var c=document.getElementById('fp-native');c&&c.remove()", null);
         Intent in = getIntent();
-        startActivityForResult(PlayerActivity.open(this, h.url, h.dash, hd, sniffer.subtitles(), String.valueOf(web.getTitle()))
+        String cleanName = Home.cleanDisplayTitle(in.getStringExtra("name"));
+        if (cleanName.isEmpty()) cleanName = Home.cleanDisplayTitle(History.cleanTitle(String.valueOf(web.getTitle()), String.valueOf(site)));
+        startActivityForResult(PlayerActivity.open(this, h.url, h.dash, hd, sniffer.subtitles(), cleanName.isEmpty() ? "HANNUTV" : cleanName)
             .putExtra("pageTitle", String.valueOf(web.getTitle())).putExtra("pageUrl", String.valueOf(web.getUrl())).putExtra("site", site)
             .putExtra("siteUrl", siteUrl).putExtra("image", lastPoster)
             .putExtra("imdb", in.getStringExtra("imdb")).putExtra("series", in.getBooleanExtra("series", false))
@@ -951,7 +984,17 @@ public class WebActivity extends Activity {
             pendingPick = null;
             runOnUiThread(() -> {
                 int[] ep = episodeAfterLoad;
-                if (ep == null) { hideOpening(); return; }   // the title's page: the rest is yours
+                if (ep == null) {
+                    if (!stealthMode) { hideOpening(); return; }
+                    step("Preparing HD Stream...", null);
+                    for (long at : new long[]{1500, 3500, 6500, 10000}) {
+                        App.main.postDelayed(() -> {
+                            if (!sniffer.has() && !isFinishing() && !isDestroyed())
+                                web.evaluateJavascript("postMessage({fp:'play'},'*')", null);
+                        }, at);
+                    }
+                    return;
+                }
                 episodeAfterLoad = null;
                 step(App.t(R.string.web_opening_episode, ep[0], ep[1]), App.t(R.string.web_pick_episode, ep[0], ep[1]));
                 App.main.postDelayed(() -> pressEpisode(ep[0], ep[1]), 4000);
@@ -1052,6 +1095,7 @@ public class WebActivity extends Activity {
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
             boolean up = e.getAction() == KeyEvent.ACTION_UP;
             if (opening != null && opening.getVisibility() == View.VISIBLE) {
+                if (stealthMode) return super.dispatchKeyEvent(e);   // allow clicking "Try Another Server" button if shown, never dismiss dark curtain
                 if (!up && e.getRepeatCount() == 0) okOnScreen = true;
                 if (up && okOnScreen) hideOpening();
                 if (up) okOnScreen = false;
@@ -1114,7 +1158,8 @@ public class WebActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (fullscreen != null) chrome.onHideCustomView();
-        else if (opening.getVisibility() == View.VISIBLE) hideOpening();   // see the page
+        else if (stealthMode) finish();   // cancel loading cleanly & return to movie page without EVER showing source site
+        else if (opening.getVisibility() == View.VISIBLE) hideOpening();
         else closePopupOrGoBack();
     }
 
@@ -1128,18 +1173,29 @@ public class WebActivity extends Activity {
 
     /** `gif`: the cat for this moment, load | done (ignored without the cats). */
     void step(String gif, String text, String giveUp) {
-        if (dismissed || opening == null) return;
+        if ((!stealthMode && dismissed) || opening == null) return;
         if (openingGif != null && !gif.equals(openingGif.want)) openingGif.play(gif);
+        if (openingSpinner != null) openingSpinner.setVisibility(View.VISIBLE);
+        if (openingRetryBtn != null) openingRetryBtn.setVisibility(View.GONE);
         openingText.setText(text);
         opening.setVisibility(View.VISIBLE);
         App.main.removeCallbacks(openingGiveUp);
         openingGiveUp = () -> fail(giveUp);
-        App.main.postDelayed(openingGiveUp, 40000);
+        App.main.postDelayed(openingGiveUp, stealthMode ? 28000 : 40000);
     }
 
-    /** Stuck: the backdrop says so for a few seconds, then the page is yours (the note is also a toast when no backdrop is up). */
     void fail(String note) {
         if (isFinishing()) return;
+        if (stealthMode) {
+            if (openingSpinner != null) openingSpinner.setVisibility(View.GONE);
+            openingText.setText("This server is currently busy.\nPlease try another server.");
+            if (openingRetryBtn != null) {
+                openingRetryBtn.setVisibility(View.VISIBLE);
+                openingRetryBtn.requestFocus();
+            }
+            App.main.removeCallbacks(openingGiveUp);
+            return;
+        }
         if (opening.getVisibility() != View.VISIBLE) { if (note != null) toast(note); return; }
         if (openingGif != null) openingGif.play("fail");
         openingText.setText(note != null ? note : App.t(R.string.web_step_failed));
@@ -1148,13 +1204,14 @@ public class WebActivity extends Activity {
         App.main.postDelayed(openingGiveUp, 4000);
     }
 
-    /** What to tell when playing never started: the episode to pick by hand, if one was asked for. */
     String sorry() {
+        if (stealthMode) return null;
         int e = getIntent().getIntExtra("episode", 0);
         return e > 0 ? App.t(R.string.web_pick_episode, Math.max(1, getIntent().getIntExtra("season", 0)), e) : null;
     }
 
     void hideOpening() {
+        if (stealthMode) return;   // NEVER expose source site while in stealth movie/show playback
         dismissed = true;
         if (opening != null) opening.setVisibility(View.GONE);
         App.main.removeCallbacks(openingGiveUp);
@@ -1200,7 +1257,7 @@ public class WebActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        hideOpening();   // the player is on screen now: the page is what you find when you come back
+        if (!stealthMode) hideOpening();
         super.onStop();
     }
 
@@ -1232,6 +1289,7 @@ public class WebActivity extends Activity {
             sniffer.fresh();
             web.evaluateJavascript(clickJs(k), null);
         }
+        if (stealthMode && opening != null) opening.setVisibility(View.VISIBLE);
         web.onResume();
         web.resumeTimers();
     }
@@ -1303,6 +1361,7 @@ public class WebActivity extends Activity {
     }
 
     void toast(String s) {
+        if (stealthMode) return;   // never show site-leaking toasts (hostnames / Cloudflare / popups) during stealth playback
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 }

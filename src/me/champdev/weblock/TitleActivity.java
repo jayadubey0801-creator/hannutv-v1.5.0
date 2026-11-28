@@ -158,10 +158,17 @@ public class TitleActivity extends Home {
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setPadding(0, u(4, 2), 0, 0);
+        List<Sites.Site> sites = options();
         Sites.Site site = chosen();
-        pickedUrl = site == null ? null : site.url;   // worked out once: the site cards below only compare with it
-        TextView watch = chip(v -> watch(null));
-        watch.setText(bare(site == null ? App.t(R.string.title_no_site) : App.t(R.string.title_watch_on, site.name)));
+        pickedUrl = site == null ? null : site.url;
+        int chosenNum = 1;
+        if (site != null) {
+            for (int i = 0; i < sites.size(); i++) {
+                if (sites.get(i).url.equals(site.url)) { chosenNum = i + 1; break; }
+            }
+        }
+        TextView watch = chip(v -> watchWithAd(null));
+        watch.setText(bare(site == null ? App.t(R.string.title_no_site) : App.t(R.string.title_watch_on, "Server " + chosenNum)));
         watch.setTextColor(0xFFFFFFFF);
         icon(watch, R.drawable.ic_pb_play);
         watch.setBackground(rounded(ACCENT, dp(22)));
@@ -200,18 +207,13 @@ public class TitleActivity extends Home {
         col.addView(AdsterraBanner.create(this));
         if (firstCard == null) firstCard = watch;
 
-        // The sites that carry this kind of title: tap one and its own search box is filled in with the title
-        List<Sites.Site> sites = options();
         if (sites.isEmpty()) sourcesNote(Sources.SITES);
         if (!sites.isEmpty()) {
-            // one row that scrolls sideways, so the episodes below are a short move away
-            // Just "Watch on": the old line also spelled out "tap a site to open <title>", which ran long and wrapped
             col.addView(heading(App.t(R.string.title_watch_heading, "").split("\u00B7")[0].trim()));
-            if (t.series()) {   // a series keeps the sites to one sideways row: its episodes come right after
+            if (t.series()) {
                 LinearLayout row = row();
-                for (Sites.Site s : sites) row.addView(siteCard(s, true));
+                for (int i = 0; i < sites.size(); i++) row.addView(siteCard(sites.get(i), true, i + 1));
             } else {
-                // A movie: nothing follows the sites, so they are a grid (5 across on a TV, 2 on a phone)
                 Grid grid = new Grid(col);
                 for (Sites.Site s : sites) grid.add(s);
                 cardW = App.tv ? 220 : 156;
@@ -346,23 +348,29 @@ public class TitleActivity extends Home {
         return t.anime ? "watchsite:anime" : "watchsite";
     }
 
-    /** A series: a tap only picks the site, Watch and the episodes below play on it. A movie: the tap plays it there. */
+    /** Tapping ANY server card saves it and ALWAYS launches the 15-second ad before playing in stealth mode. */
     @Override void openSite(Sites.Site s) {
         App.prefs.edit().putString(siteKey(), s.url).apply();
-        if (t.series()) rebuild(); else watch(null);
+        pickedUrl = s.url;
+        watchWithAd(null);
     }
 
-    String pickedUrl;   // the chosen site of this drawing of the page (chosen() sorts every site: once per page, not once per card)
+    String pickedUrl;
 
     @Override boolean picked(Sites.Site s) {
         return s.url.equals(pickedUrl);
     }
 
-    // The title's own page when the site is known (by TMDB id), else the site with a search for its name
     android.content.Intent titleIntent(Sites.Site s) {
         String link = Sites.deeplink(s.url, t);
-        android.content.Intent in = WebActivity.open(this, s.name, s.url, link != null ? link : s.url);
+        android.content.Intent in = WebActivity.open(this, s.name, s.url, link != null ? link : s.url).putExtra("stealth", true);
         return link != null ? in.putExtra("play", !t.series()) : in.putExtra("q", t.name).putExtra("year", t.year);
+    }
+
+    /** Always shows the 15-second ad (used by Watch button and every Server 1/2/3... card click). */
+    void watchWithAd(Catalog.Episode e) {
+        adShownThisTitle = false;
+        watch(e);
     }
 
     void watch(Catalog.Episode e) {
@@ -372,8 +380,6 @@ public class TitleActivity extends Home {
             toast(App.t(Sources.added(Sources.SITES).isEmpty() ? R.string.sources_none : R.string.title_no_site_toast));
             return;
         }
-        // Watch on a series carries on where it was left, on any site (the next episode after a finished one), else starts the first,
-        // with the loading screen while the app finds and plays it. A site that has episode pages but no page for the show (most anime sites) needs that.
         if (e == null && t.series()) {
             List<int[]> all = new ArrayList<>();
             for (Catalog.Episode x : t.episodes) all.add(new int[]{x.season, x.number});

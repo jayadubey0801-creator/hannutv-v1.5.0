@@ -428,6 +428,7 @@ public class Home extends Activity {
         heroShows.clear();
         heroItems.clear();
         built++;
+        fallbackServerSeq = 0;
         cardW = App.tv ? 220 : 156;   // a site grid on another tab resizes the shared card width
         cardH = App.tv ? 92 : 62;
         styleTabs();
@@ -470,7 +471,7 @@ public class Home extends Activity {
             favHead.addView(iconButton(R.drawable.ic_delete, App.t(R.string.home_clear_all_favorites), v -> confirmClearFavorites(favs.size())));
             col.addView(favHead);
             LinearLayout favRow = row();
-            for (Sites.Site s : favs) favRow.addView(siteCard(s, false));
+            for (int i = 0; i < favs.size(); i++) favRow.addView(siteCard(favs.get(i), false, i + 1));
             favRow.addView(addCard());
         }
 
@@ -724,7 +725,8 @@ public class Home extends Activity {
     void siteRow(String category, List<Sites.Site> sites) {
         LinearLayout row = row();
         boolean more = sites.size() > Sites.ROW_MAX + 2;
-        for (Sites.Site s : more ? sites.subList(0, Sites.ROW_MAX) : sites) row.addView(siteCard(s, true));
+        List<Sites.Site> shown = more ? sites.subList(0, Sites.ROW_MAX) : sites;
+        for (int i = 0; i < shown.size(); i++) row.addView(siteCard(shown.get(i), true, i + 1));
         if (more) row.addView(allCard(category, sites.size()));
     }
 
@@ -818,7 +820,7 @@ public class Home extends Activity {
     static String focusGenre;
     LinearLayout tabBar;
     ImageView gear;
-    int built;
+    int built, fallbackServerSeq;
     boolean skipFocus;
 
     /** Search, category and title screens are pages on top of the tabs and have no tab bar. */
@@ -2672,7 +2674,7 @@ public class Home extends Activity {
         final LinearLayout into;
         final int cols, gap = dp(gapDp), cell;   // cell = card width in dp
         LinearLayout row;
-        int inRow;
+        int inRow, siteCount;
 
         /** Site cards: 4 across on a TV, 2 on a phone. */
         Grid(LinearLayout into) {
@@ -2694,7 +2696,7 @@ public class Home extends Activity {
         }
 
         void add(Sites.Site s) {
-            add(siteCard(s, true));
+            add(siteCard(s, true, ++siteCount));
         }
 
         /** Takes the card added last (the loading tile) out again, so the next card fills its place. */
@@ -2738,13 +2740,14 @@ public class Home extends Activity {
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
         info.setPadding(u(12, 9), 0, u(12, 9), u(10, 7));
-        TextView title = text(e.title, sp(14, 14), Color.WHITE, true);
+        String cleanName = cleanDisplayTitle(e.title);
+        TextView title = text(cleanName, sp(14, 14), Color.WHITE, true);
         title.setMaxLines(App.tv ? 1 : 2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(title);
         long now = System.currentTimeMillis();   // under a minute reads "1 minute ago", not "0 minutes ago"
         String ago = DateUtils.getRelativeTimeSpanString(Math.min(e.time, now - 60000), now, DateUtils.MINUTE_IN_MILLIS).toString();
-        info.addView(text((e.episode.isEmpty() ? "" : e.episode + "  ·  ") + e.site + "  ·  " + ago, 12, 0xFFD8D0E2, false));
+        info.addView(text((e.episode.isEmpty() ? "" : e.episode + "  ·  ") + "HANNUTV  ·  " + ago, 12, 0xFFD8D0E2, false));
         card.addView(info, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         if (e.pos > 0 && e.dur > 0) {   // how much is watched: the player carries on from there
             info.setPadding(u(12, 9), 0, u(12, 9), u(18, 14));
@@ -2765,13 +2768,12 @@ public class Home extends Activity {
         card.setClipToOutline(true);
         card.setTag("h" + e.url);
         focusable(card, dp(12));
-        // Resume: the episode's own page, with the backdrop up while the app presses play and hands over to the player
-        card.setOnClickListener(v -> AdActivity.launch(this, WebActivity.open(this, e.site, e.siteUrl, e.url).putExtra("play", true).putExtra("name", e.title)));
+        // Resume: 15s ad + stealth dark HANNUTV loading screen straight into native player
+        card.setOnClickListener(v -> AdActivity.launch(this, WebActivity.open(this, e.site, e.siteUrl, e.url).putExtra("play", true).putExtra("stealth", true).putExtra("name", cleanName)));
         card.setOnLongClickListener(v -> {
-            new AlertDialog.Builder(this).setTitle(e.title)
-                .setItems(new String[]{App.t(R.string.home_open_site_home, e.site), App.t(R.string.home_remove_continue)}, (d, i) -> {
-                    if (i == 0) startActivity(WebActivity.open(this, e.site, e.siteUrl, e.siteUrl));
-                    else { History.remove(e); build(); }
+            new AlertDialog.Builder(this).setTitle(cleanName)
+                .setItems(new String[]{App.t(R.string.home_remove_continue)}, (d, i) -> {
+                    History.remove(e); build();
                 }).show();
             return true;
         });
@@ -2779,7 +2781,31 @@ public class Home extends Activity {
         return card;
     }
 
+    static String cleanDisplayTitle(String raw) {
+        if (raw == null) return "";
+        return raw.replaceFirst("(?i)^(binging|watching|watch)\\s*[:\\-]\\s*", "").trim();
+    }
+
+    static String cleanServerTags(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "HD \u00B7 Fast Stream";
+        String[] parts = raw.split("\\s*[\u00B7|]\\s*");
+        List<String> keep = new ArrayList<>();
+        for (String p : parts) {
+            String t = p.trim();
+            if (t.isEmpty()) continue;
+            String low = t.toLowerCase(java.util.Locale.ROOT);
+            if (low.contains("ad-toggle") || low.contains("pop") || low.contains("redirect") || low.contains("http") || low.contains(".com") || low.contains(".one")) continue;
+            keep.add(t);
+        }
+        return keep.isEmpty() ? "HD \u00B7 Fast Stream" : TextUtils.join(" \u00B7 ", keep);
+    }
+
     View siteCard(Sites.Site s, boolean markFavorite) {
+        return siteCard(s, markFavorite, ++fallbackServerSeq);
+    }
+
+    View siteCard(Sites.Site s, boolean markFavorite, int serverNum) {
+        String displayName = "Server " + serverNum;
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
@@ -2787,10 +2813,10 @@ public class Home extends Activity {
         card.setPadding(u(16, 10), u(10, 6), u(16, 10), u(10, 6));
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        // Letter tile until (or unless) the site's icon loads
+        // Real logo favicon with clean numbered fallback (never leaks source site letter)
         FrameLayout tile = new FrameLayout(this);
-        tile.setBackground(rounded(colorFor(s.name), dp(6)));
-        TextView letter = text(s.name.isEmpty() ? "?" : s.name.substring(0, 1).toUpperCase(), sp(14, 12), 0xCCFFFFFF, true);
+        tile.setBackground(rounded(colorFor(displayName), dp(6)));
+        TextView letter = text(String.valueOf(serverNum), sp(13, 12), 0xDDFFFFFF, true);
         letter.setGravity(Gravity.CENTER);
         tile.addView(letter, new FrameLayout.LayoutParams(-1, -1));
         ImageView icon = new ImageView(this);
@@ -2798,9 +2824,9 @@ public class Home extends Activity {
         tile.addView(icon, new FrameLayout.LayoutParams(-1, -1));
         loadImage(icon, "https://www.google.com/s2/favicons?domain=" + host + "&sz=64", letter);
         top.addView(tile, new LinearLayout.LayoutParams(u(26, 22), u(26, 22)));
-        TextView name = text(s.name, sp(17, 15), TEXT, true);
+        TextView name = text(displayName, sp(17, 15), TEXT, true);
         if (markFavorite && Sites.isFavorite(s.url)) {
-            android.text.SpannableString star = new android.text.SpannableString("\u2665  " + s.name);
+            android.text.SpannableString star = new android.text.SpannableString("\u2665  " + displayName);
             star.setSpan(new android.text.style.ForegroundColorSpan(ACCENT), 0, 1, 0);
             name.setText(star);
         }
@@ -2809,30 +2835,31 @@ public class Home extends Activity {
         name.setPadding(u(10, 8), 0, 0, 0);
         top.addView(name);
         card.addView(top);
-        TextView tags = text(s.tags.isEmpty() ? host : s.tags, sp(12, 11), MUTED, false);
+        TextView tags = text(cleanServerTags(s.tags), sp(12, 11), MUTED, false);
         tags.setSingleLine();
         tags.setEllipsize(TextUtils.TruncateAt.END);
         tags.setPadding(0, u(6, 2), 0, 0);
-        if (cardH < 70) { tags.setTextSize(sp(11, 10)); tags.setPadding(0, u(2, 1), 0, 0); }   // the slim card: smaller, close under the name
+        if (cardH < 70) { tags.setTextSize(sp(11, 10)); tags.setPadding(0, u(2, 1), 0, 0); }
         if (cardH >= 52) card.addView(tags);
 
         GradientDrawable fill = rounded(picked(s) ? CARD_HI : CARD, dp(14));
-        if (picked(s)) fill.setStroke(dp(2), ACCENT);   // the site Watch will use
+        if (picked(s)) fill.setStroke(dp(2), ACCENT);
         card.setBackground(fill);
         focusable(card, dp(14));
         card.setTag("s" + s.url);
         card.setOnClickListener(v -> openSite(s));
-        // Hold OK (or press Menu) for: favorite, mirrors, remove
         card.setOnLongClickListener(v -> {
             List<String> items = new ArrayList<>();
             List<Runnable> actions = new ArrayList<>();
             items.add(App.t(Sites.isFavorite(s.url) ? R.string.home_remove_favorite : R.string.home_add_favorite));
             actions.add(() -> { Sites.toggleFavorite(s); build(); });
+            int mIdx = 0;
             for (String m : s.mirrors) {
-                items.add(App.t(R.string.home_open_mirror, Uri.parse(m).getHost()));
-                actions.add(() -> startActivity(WebActivity.open(this, s.name, m, m)));
+                int num = ++mIdx;
+                items.add("Backup Mirror " + num);
+                actions.add(() -> AdActivity.launch(this, WebActivity.open(this, s.name, m, m)));
             }
-            new AlertDialog.Builder(this).setTitle(s.name)
+            new AlertDialog.Builder(this).setTitle(displayName)
                 .setItems(items.toArray(new String[0]), (d, i) -> actions.get(i).run()).show();
             return true;
         });
