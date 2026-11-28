@@ -77,6 +77,8 @@ public class PlayerActivity extends Activity {
     SurfaceView surface;
     android.view.TextureView texture;   // Crop and Stretch draw here (see fit)
     boolean onTexture;
+    boolean keepWeb;
+    ImageView watermark;
     TextView subtitle, title, time, timeTotal, notice;
     View spinner;
     ImageView playPause;
@@ -404,6 +406,14 @@ public class PlayerActivity extends Activity {
         texture = new android.view.TextureView(this);
         texture.setVisibility(View.GONE);
         root.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+        watermark = new ImageView(this);
+        watermark.setImageResource(R.drawable.ic_logo);
+        watermark.setAlpha(0.45f);
+        watermark.setClickable(false);
+        watermark.setFocusable(false);
+        FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP | Gravity.END);
+        wlp.setMargins(0, dp(14), dp(16), 0);
+        root.addView(watermark, wlp);
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             fit();
             if (r - l != or - ol) {
@@ -650,6 +660,11 @@ public class PlayerActivity extends Activity {
             int pad2 = dp(16);
             topBar.setPadding(dp(4) + l, dp(10) + t, pad2 + r, dp(26));
             bottomBar.setPadding(pad2 + l, dp(30), pad2 + r, dp(10) + bt);
+            if (watermark != null) {
+                FrameLayout.LayoutParams wlp2 = (FrameLayout.LayoutParams) watermark.getLayoutParams();
+                wlp2.setMargins(0, dp(14) + t, dp(16) + r, 0);
+                watermark.setLayoutParams(wlp2);
+            }
             return in;
         });
         root.setOnClickListener(v -> { if (panel != null) closePanel(); else if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(); });
@@ -1435,6 +1450,7 @@ public class PlayerActivity extends Activity {
 
     void showControls() {
         if (inPip) return;
+        if (watermark != null) watermark.setVisibility(View.GONE);
         controls.setVisibility(View.VISIBLE);
         hideAt = System.currentTimeMillis() + (inRow() ? 8000 : 3500);
         refreshChips();
@@ -1445,6 +1461,7 @@ public class PlayerActivity extends Activity {
         tip.setVisibility(View.GONE);
         rowFocus(false);
         controls.setVisibility(View.GONE);
+        if (watermark != null) watermark.setVisibility(inPip ? View.GONE : View.VISIBLE);
     }
 
     void update() {
@@ -1587,6 +1604,7 @@ public class PlayerActivity extends Activity {
             carryMs = player.getCurrentPosition();
             carryAt = SystemClock.elapsedRealtime();
             page.switchServer(keys.get(i));
+            keepWeb = true;
             finish();
         });
     }
@@ -2038,6 +2056,7 @@ public class PlayerActivity extends Activity {
         if (page == null) { finish(); return; }
         page.pendingEpisode = new int[]{season, episode};
         Toast.makeText(this, App.t(R.string.player_season_episode, season, episode), Toast.LENGTH_SHORT).show();
+        keepWeb = true;
         finish();
     }
 
@@ -2148,6 +2167,7 @@ public class PlayerActivity extends Activity {
             page.pendingEpisode = new int[]{Math.max(1, pe[0]), pe[1]};
         }
         say(label);
+        keepWeb = true;
         finish();
     }
 
@@ -2469,6 +2489,7 @@ public class PlayerActivity extends Activity {
         super.onPictureInPictureModeChanged(in, c);
         inPip = in;
         if (debug != null) debug.setVisibility(debugOn && !in ? View.VISIBLE : View.GONE);
+        if (watermark != null) watermark.setVisibility(!in && controls.getVisibility() != View.VISIBLE ? View.VISIBLE : View.GONE);
         if (in) {
             closePanel();
             hideControls();
@@ -2594,6 +2615,13 @@ public class PlayerActivity extends Activity {
             say(App.t(R.string.cast_back));
         } else say(App.t(R.string.cast_playing_remote, casting));
         refreshChips();
+    }
+
+    @Override public void finish() {
+        if (!keepWeb && WebActivity.active != null) {
+            WebActivity.active.finish();
+        }
+        super.finish();
     }
 
     @Override protected void onDestroy() {

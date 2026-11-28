@@ -19,7 +19,7 @@ public class TitleActivity extends Home {
     final Catalog.Title t = new Catalog.Title();
     static final int PAGE = 100;   // episode rows added at a time as the page is scrolled
     int season = 1, shownEps = PAGE;
-    boolean refocus = true;   // TV: land on Watch when the screen first appears, not after every season click
+    boolean refocus = true, adShownThisTitle = false;   // TV: land on Watch when the screen first appears, not after every season click
 
     @Override boolean tabs() { return false; }
 
@@ -380,8 +380,15 @@ public class TitleActivity extends Home {
             for (Catalog.Episode x : t.episodes)
                 if (at != null ? x.season == at[0] && x.number == at[1] : e == null || x.season < e.season || (x.season == e.season && x.number < e.number)) e = x;
         }
-        startActivity(withTitle(titleIntent(s))
-            .putExtra("season", e == null ? 0 : e.season).putExtra("episode", e == null ? 0 : e.number));
+        android.content.Intent next = withTitle(titleIntent(s))
+            .putExtra("season", e == null ? 0 : e.season)
+            .putExtra("episode", e == null ? 0 : e.number);
+        if (!adShownThisTitle) {
+            adShownThisTitle = true;
+            AdActivity.launch(this, next);
+        } else {
+            startActivity(next);
+        }
     }
 
     // What the native player needs to look up subtitles for this title

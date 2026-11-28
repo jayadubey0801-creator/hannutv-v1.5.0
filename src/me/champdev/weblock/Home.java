@@ -148,7 +148,10 @@ public class Home extends Activity {
         Warp.whenSettled(() -> App.io.execute(Iptv::sweep));
         // HANNUTV: no update check against the old project's GitHub (Settings > Updates is gone, so is the line on Home)
         // if (Update.due()) App.io.execute(() -> { if (Update.check()) runOnUiThread(this::build); });
-        if (getClass() == Home.class) hannuStart(state);
+        if (getClass() == Home.class) {
+            hannuStart(state);
+            Update.checkAndShow(this);
+        }
     }
 
     // ---- HANNUTV notifications: channel, permission (Android 13+), and a message that opened the app ----
@@ -496,8 +499,10 @@ public class Home extends Activity {
         brandRow(App.t(R.string.home_studios), "studios", null);
         titleRow(movies, fresh, "movie", "genre=" + Catalog.NEW, 1);
         titleRow(movies, popular, "movie", "", 1);
+        col.addView(AdsterraBanner.create(this));
         titleRow(shows, fresh, "series", "genre=" + Catalog.NEW, 2);
         titleRow(shows, popular, "series", "", 2);
+        col.addView(AdsterraBanner.create(this));
         String kids = App.t(R.string.home_kids);   // the brands children know, then family titles (More opens the tab on its Family chip)
         brandRow(kids, null, KIDS);
         titleRow(kids, movies, "movie", "genre=Family", 1);
@@ -885,6 +890,9 @@ public class Home extends Activity {
         warpChip.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         r.addView(warpChip);
         updateChips();
+        ImageView bell = iconButton(R.drawable.ic_hannu_bell, "Notifications", v -> hannuNotifications());
+        bell.setColorFilter(HannuNotifs.unread(this) > 0 ? ACCENT : TEXT);
+        bar.addView(bell);
         gear = iconButton(R.drawable.ic_settings, App.t(R.string.home_tab_settings), v -> selectTab(SETTINGS));
         ((LinearLayout.LayoutParams) gear.getLayoutParams()).setMargins(0, dp(6), 0, 0);
         r.addView(gear);
@@ -2664,7 +2672,7 @@ public class Home extends Activity {
         card.setTag("h" + e.url);
         focusable(card, dp(12));
         // Resume: the episode's own page, with the backdrop up while the app presses play and hands over to the player
-        card.setOnClickListener(v -> startActivity(WebActivity.open(this, e.site, e.siteUrl, e.url).putExtra("play", true).putExtra("name", e.title)));
+        card.setOnClickListener(v -> AdActivity.launch(this, WebActivity.open(this, e.site, e.siteUrl, e.url).putExtra("play", true).putExtra("name", e.title)));
         card.setOnLongClickListener(v -> {
             new AlertDialog.Builder(this).setTitle(e.title)
                 .setItems(new String[]{App.t(R.string.home_open_site_home, e.site), App.t(R.string.home_remove_continue)}, (d, i) -> {
@@ -2740,7 +2748,7 @@ public class Home extends Activity {
 
     /** What tapping a site card does; the title page overrides it to search for the title there. */
     void openSite(Sites.Site s) {
-        startActivity(WebActivity.open(this, s.name, s.url, s.url));
+        AdActivity.launch(this, WebActivity.open(this, s.name, s.url, s.url));
     }
 
     /** True for the site card that is the title page's current pick (it gets an outline). */
