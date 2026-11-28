@@ -179,7 +179,7 @@ final class Warp {
             .addBypassRule("*bancadeltempoidea.org").addBypassRule("*highperformanceformat.com")
             .addBypassRule("*topcreativeformat.com").addBypassRule("*effectivegatecpm.com")
             .addBypassRule("*profitableratecpm.com").addBypassRule("*adsterra.com")
-            .addBypassRule("*hannutv.blogspot.com").build();
+            .addBypassRule("*hannutv.blogspot.com").addBypassRule("*asiafilm.org").addBypassRule("*auctionr.org").build();
         ProxyController.getInstance().setProxyOverride(cfg, App.main::post, done);
     }
 

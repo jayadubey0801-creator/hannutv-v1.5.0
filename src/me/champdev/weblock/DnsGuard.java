@@ -27,8 +27,8 @@ final class DnsGuard {
     };
 
     private static final String[] AD_HOSTS = {
+        "bancadeltempoidea.org",
         "www.highperformanceformat.com",
-        "unityads.unity3d.com",
         "pagead2.googlesyndication.com",
         "googleads.g.doubleclick.net"
     };
@@ -68,7 +68,7 @@ final class DnsGuard {
         return false;
     }
 
-    /** Fast parallel DNS probe with hard 2.5s cap. */
+    /** Fast parallel DNS probe with hard 2.2s cap. */
     static boolean isBlockedNow(Context ctx) {
         if (hasKnownPrivateDns(ctx)) return true;
 
@@ -107,7 +107,7 @@ final class DnsGuard {
             });
         }
 
-        try { latch.await(2500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+        try { latch.await(2200, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
         if (!internetOk.get()) return false;   // offline, not adblock DNS
         if (hasAnyCustomPrivateDns(ctx) && blockedCount.get() >= 1) return true;
         return blockedCount.get() >= 2;

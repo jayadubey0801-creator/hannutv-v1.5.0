@@ -579,14 +579,14 @@ public class WebActivity extends Activity {
                     lgp.bottomMargin = Home.dp(this, 16);
                     blk.addView(lg, lgp);
                     TextView h = new TextView(this);
-                    h.setText("Private DNS / AdBlocker Detected!");
+                    h.setText("Private DNS / AdBlocker Detected");
                     h.setTextColor(Home.ACCENT);
                     h.setTextSize(20);
                     h.setTypeface(null, Typeface.BOLD);
                     h.setGravity(Gravity.CENTER);
                     blk.addView(h);
                     TextView m = new TextView(this);
-                    m.setText("Server connect nahi ho sakta aur movie play nahi hogi.\n\nPhone Settings mein Private DNS / AdGuard OFF karke Retry dabaye.");
+                    m.setText("Cannot connect to the server and playback is disabled.\n\nPlease turn OFF Private DNS or any AdBlocker in your device Settings and press Retry.");
                     m.setTextColor(Color.WHITE);
                     m.setTextSize(15);
                     m.setGravity(Gravity.CENTER);

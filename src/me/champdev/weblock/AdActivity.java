@@ -3,21 +3,25 @@ package me.champdev.weblock;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.MutableContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -32,18 +36,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 100% Adsterra Full-Screen 15-Second Skippable Ad Activity:
- * - Minimum 15-second countdown (Skip in 15s -> Skip Ad)
- * - Timer NEVER starts until an actual ad is confirmed loaded & visibly rendered on screen
- * - Skips redirect hops and Adsterra's dummy "Information Center" safe page automatically
- * - Back button is strictly locked while loading AND during the full 15-second countdown
- * - Strictly blocks playback if Private DNS / AdBlocker is ON
+ * High-Speed Adsterra Full-Screen Skippable Ad Activity (Mobile & Android TV):
+ * - Background pre-warming (AdActivity.preload) so the ad appears in ~1 second on click!
+ * - Minimum 15-second countdown once ad visibly loads; Back button strictly locked during load & countdown.
+ * - Android TV failsafe: if no ad loads within 10 seconds on TV, Skip Ad button unlocks automatically
+ *   and receives D-pad focus so TV users never get stuck.
+ * - 100% English UI everywhere (including Private DNS / AdBlocker warning screen).
  */
 public class AdActivity extends Activity {
     private static final String TAG = "HannuAds";
     private static final int AD_DURATION_SEC = 15;
+    private static final long TV_NO_AD_SKIP_MS = 10000L;
+    private static final long PRELOAD_MAX_AGE_MS = 180000L;
 
-    // <-- Yahan apne Active Smartlink_1 aur Smartlink_2 ke COPY LINK URLs paste karo -->
+    // <-- Paste your Active Smartlink_1 and Smartlink_2 URLs here (from Adsterra COPY LINK) -->
     static final String[] SMARTLINKS = {
         "https://auctionr.org/4/7f69e3c1e8d8d7702a74f619d3514525",
         "https://asiafilm.org/4/6a0072dfddbd45e6f448fa2a00d2df90"
@@ -51,25 +57,141 @@ public class AdActivity extends Activity {
 
     private static int nextLinkIdx = 0;
 
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private WebView adWeb;
-    private LinearLayout loadingOverlay, sponsorBox, failBtns;
-    private View loadSpinner;
-    private TextView statusText, skipBtn;
-    private View blockOverlay;
+    // ---- Background Preloader so ads open in <1 second on BOTH Mobile and Android TV ----
+    private static final Handler globalUi = new Handler(Looper.getMainLooper());
+    private static MutableContextWrapper preloadedCtx;
+    private static WebView preloadedWeb;
+    private static boolean preloadReady;
+    private static boolean preloadLoading;
+    private static long preloadedAt;
+    private static int preloadTryIdx;
 
-    private final List<String> activeLinks = new ArrayList<>();
-    private int currentTry = 0;
-    private int timeLeft = AD_DURATION_SEC;
-    private boolean canSkip, countdownStarted, adLoaded, navigated, adblockDetected, adStarted, adFailed;
-    private boolean tickerPaused;
+    private static List<String> validSmartlinks() {
+        List<String> out = new ArrayList<>();
+        for (String u : SMARTLINKS) {
+            if (u != null && u.trim().startsWith("http")) out.add(u.trim());
+        }
+        return out;
+    }
 
-    private Runnable pendingVerify;
-    private Runnable pendingAttemptTimeout;
-    private Runnable pendingBannerTimeout;
+    /** Kept so App.java compiles cleanly. */
+    public static void init(Context ctx) {
+        if (ctx != null) globalUi.postDelayed(() -> preload(ctx), 1500);
+    }
 
-    /** Kept so App.java compiles cleanly without Unity Ads SDK. */
-    public static void init(Context ctx) { }
+    /** Pre-warms a WebView + loads the next Adsterra Smartlink in background while user browses Home/Title. */
+    public static void preload(Context ctx) {
+        if (ctx == null || App.app == null) return;
+        globalUi.post(() -> {
+            if (WebActivity.active != null) return;
+            if (DnsGuard.hasKnownPrivateDns(App.app)) return;
+            List<String> links = validSmartlinks();
+            if (links.isEmpty()) return;
+
+            long age = SystemClock.elapsedRealtime() - preloadedAt;
+            if (preloadedWeb != null && (preloadReady || preloadLoading) && age < PRELOAD_MAX_AGE_MS) {
+                return;   // already warm and fresh
+            }
+            discardPreload();
+
+            preloadLoading = true;
+            preloadReady = false;
+            preloadedAt = SystemClock.elapsedRealtime();
+            final int startOffset = Math.abs(nextLinkIdx++) % links.size();
+            preloadTryIdx = 0;
+
+            try {
+                MutableContextWrapper mc = new MutableContextWrapper(App.app);
+                WebView wv = new WebView(mc);
+                wv.setBackgroundColor(0xFF0A090E);
+                AdWebHelper.configureChromeLike(wv, true);
+                preloadedCtx = mc;
+                preloadedWeb = wv;
+
+                wv.setWebChromeClient(new WebChromeClient());
+                wv.setWebViewClient(new WebViewClient() {
+                    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                        String u = r.getUrl().toString();
+                        return !(u.startsWith("http://") || u.startsWith("https://"));
+                    }
+                    @Override public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                        AdWebHelper.injectShimFallback(v);
+                    }
+                    @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                        if (App.tv) handler.proceed();
+                        else super.onReceivedSslError(view, handler, error);
+                    }
+                    @Override public void onPageFinished(WebView v, String url) {
+                        if (v != preloadedWeb || preloadReady) return;
+                        if (url == null || !url.startsWith("http")) return;
+                        globalUi.postDelayed(() -> {
+                            if (v != preloadedWeb || preloadReady) return;
+                            v.evaluateJavascript(
+                                "(function(){"
+                                + "var txt=((document.body&&document.body.innerText)||'').trim();"
+                                + "var low=txt.toLowerCase();"
+                                + "if(low.indexOf('information center')>=0 && low.indexOf('about this resource')>=0) return 'SAFE';"
+                                + "var media=document.querySelectorAll('img,video,iframe,canvas,svg,button,a').length;"
+                                + "if(txt.length>20 || media>=1) return 'OK';"
+                                + "return 'WAIT';})()",
+                                res -> {
+                                    if (v != preloadedWeb) return;
+                                    if ("\"OK\"".equals(res)) {
+                                        preloadReady = true;
+                                        preloadLoading = false;
+                                    } else if ("\"SAFE\"".equals(res)) {
+                                        preloadTryIdx++;
+                                        if (preloadTryIdx < links.size()) {
+                                            v.loadUrl(links.get((startOffset + preloadTryIdx) % links.size()), AdWebHelper.refererHeaders());
+                                        } else {
+                                            preloadLoading = false;
+                                        }
+                                    }
+                                });
+                        }, 600);
+                    }
+                    @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                        if (v != preloadedWeb || !r.isForMainFrame()) return;
+                        preloadTryIdx++;
+                        if (preloadTryIdx < links.size()) {
+                            v.loadUrl(links.get((startOffset + preloadTryIdx) % links.size()), AdWebHelper.refererHeaders());
+                        } else {
+                            preloadLoading = false;
+                        }
+                    }
+                });
+
+                AdWebHelper.runDirectFast(() -> {
+                    if (preloadedWeb != wv) return;
+                    try {
+                        wv.onResume();
+                        wv.resumeTimers();
+                        wv.loadUrl(links.get(startOffset), AdWebHelper.refererHeaders());
+                    } catch (Throwable ignored) {
+                        preloadLoading = false;
+                    }
+                });
+            } catch (Throwable t) {
+                Log.w(TAG, "Preload failed", t);
+                discardPreload();
+            }
+        });
+    }
+
+    private static void discardPreload() {
+        preloadReady = false;
+        preloadLoading = false;
+        if (preloadedWeb != null) {
+            try {
+                preloadedWeb.stopLoading();
+                preloadedWeb.setWebViewClient(new WebViewClient());
+                preloadedWeb.setWebChromeClient(null);
+                preloadedWeb.destroy();
+            } catch (Throwable ignored) { }
+            preloadedWeb = null;
+        }
+        preloadedCtx = null;
+    }
 
     public static void launch(Activity from, Intent nextIntent) {
         if (from == null || nextIntent == null) return;
@@ -83,6 +205,26 @@ public class AdActivity extends Activity {
         }
     }
 
+    // ---- Instance state ----
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private FrameLayout root;
+    private WebView adWeb;
+    private LinearLayout loadingOverlay, sponsorBox, failBtns;
+    private View loadSpinner;
+    private TextView statusText, skipBtn;
+    private View blockOverlay;
+
+    private final List<String> activeLinks = new ArrayList<>();
+    private int currentTry = 0;
+    private int timeLeft = AD_DURATION_SEC;
+    private boolean canSkip, countdownStarted, adLoaded, navigated, adblockDetected, adStarted, adFailed;
+    private boolean tickerPaused, usingPreloaded, preloadedWasReady;
+
+    private Runnable pendingVerify;
+    private Runnable pendingAttemptTimeout;
+    private Runnable pendingBannerTimeout;
+    private Runnable tvFailsafeSkip;
+
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(0xFF0A090E);
@@ -90,6 +232,7 @@ public class AdActivity extends Activity {
         try {
             collectLinks();
             buildUi();
+
             if (DnsGuard.hasKnownPrivateDns(this)) {
                 showDnsBlocked();
                 return;
@@ -98,8 +241,22 @@ public class AdActivity extends Activity {
                 if (isFinishing() || navigated) return;
                 if (blocked) showDnsBlocked();
             });
-            Warp.route(false, this::startAdOnce);
-            ui.postDelayed(this::startAdOnce, 500);
+
+            // Android TV failsafe: if no ad finishes loading within 10s, unlock Skip Ad button automatically
+            if (App.tv) {
+                tvFailsafeSkip = () -> {
+                    if (!adLoaded && !countdownStarted && !adblockDetected && !isFinishing() && !navigated) {
+                        Log.i(TAG, "TV 10s no-ad failsafe triggered: unlocking Skip button");
+                        cancelPendingTimeouts();
+                        if (loadSpinner != null) loadSpinner.setVisibility(View.GONE);
+                        statusText.setText("HANNUTV Sponsored");
+                        unlockSkipButton();
+                    }
+                };
+                ui.postDelayed(tvFailsafeSkip, TV_NO_AD_SKIP_MS);
+            }
+
+            AdWebHelper.runDirectFast(this::startAdOnce);
         } catch (Throwable t) {
             Log.e(TAG, "AdActivity onCreate error", t);
             goNext();
@@ -108,10 +265,7 @@ public class AdActivity extends Activity {
 
     private void collectLinks() {
         activeLinks.clear();
-        List<String> valid = new ArrayList<>();
-        for (String u : SMARTLINKS) {
-            if (u != null && u.trim().startsWith("http")) valid.add(u.trim());
-        }
+        List<String> valid = validSmartlinks();
         if (valid.isEmpty()) return;
         int start = Math.abs(nextLinkIdx++) % valid.size();
         for (int i = 0; i < valid.size(); i++) {
@@ -119,16 +273,8 @@ public class AdActivity extends Activity {
         }
     }
 
-    private void buildUi() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF0A090E);
-
-        adWeb = new WebView(this);
-        adWeb.setBackgroundColor(0xFF0A090E);
-        adWeb.setVisibility(View.INVISIBLE);
-        AdWebHelper.configureChromeLike(adWeb, true);
-
-        adWeb.setWebChromeClient(new WebChromeClient() {
+    private void attachAdWebClient(WebView wv) {
+        wv.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                 WebView probe = new WebView(AdActivity.this);
                 probe.setWebViewClient(new WebViewClient() {
@@ -161,7 +307,7 @@ public class AdActivity extends Activity {
             }
         });
 
-        adWeb.setWebViewClient(new WebViewClient() {
+        wv.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String u = r.getUrl().toString();
                 if (u.startsWith("http://") || u.startsWith("https://")) {
@@ -175,8 +321,13 @@ public class AdActivity extends Activity {
             }
 
             @Override public void onPageStarted(WebView v, String url, Bitmap favicon) {
-                // Cancel any pending verification from an intermediate redirect hop so timer NEVER starts early
+                AdWebHelper.injectShimFallback(v);
                 cancelPendingVerify();
+            }
+
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                if (App.tv) handler.proceed();
+                else super.onReceivedSslError(view, handler, error);
             }
 
             @Override public void onPageFinished(WebView v, String url) {
@@ -191,9 +342,43 @@ public class AdActivity extends Activity {
                 }
             }
         });
+    }
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF0A090E);
+
+        // Adopt pre-warmed WebView if available and fresh (instant ~1s ad display!)
+        long age = SystemClock.elapsedRealtime() - preloadedAt;
+        if (preloadedWeb != null && preloadedCtx != null && age < PRELOAD_MAX_AGE_MS) {
+            adWeb = preloadedWeb;
+            preloadedCtx.setBaseContext(this);
+            usingPreloaded = true;
+            preloadedWasReady = preloadReady;
+            preloadedWeb = null;
+            preloadedCtx = null;
+            preloadReady = false;
+            preloadLoading = false;
+            ViewGroup oldParent = (ViewGroup) adWeb.getParent();
+            if (oldParent != null) oldParent.removeView(adWeb);
+        } else {
+            discardPreload();
+            adWeb = new WebView(this);
+            adWeb.setBackgroundColor(0xFF0A090E);
+            AdWebHelper.configureChromeLike(adWeb, true);
+        }
+
+        // Keep adWeb ALWAYS VISIBLE behind loadingOverlay so Android TV Chromium never throttles JS/rendering!
+        adWeb.setVisibility(View.VISIBLE);
+        if (App.tv) {
+            // Prevent TV D-pad focus from getting trapped inside the ad WebView
+            adWeb.setFocusable(false);
+            adWeb.setFocusableInTouchMode(false);
+        }
+        attachAdWebClient(adWeb);
         root.addView(adWeb, new FrameLayout.LayoutParams(-1, -1));
 
-        // Dark loading overlay: stays visible until a real ad is confirmed rendered
+        // Dark loading overlay (sits on top of adWeb until an actual ad is verified loaded)
         loadingOverlay = new LinearLayout(this);
         loadingOverlay.setOrientation(LinearLayout.VERTICAL);
         loadingOverlay.setGravity(Gravity.CENTER);
@@ -227,7 +412,7 @@ public class AdActivity extends Activity {
         sbp.topMargin = Home.dp(this, 22);
         loadingOverlay.addView(sponsorBox, sbp);
 
-        // Retry / Back buttons shown ONLY if all ad attempts fail (e.g. no internet)
+        // Retry / Back buttons (Mobile offline fallback only; TV uses 10s auto-skip)
         failBtns = new LinearLayout(this);
         failBtns.setGravity(Gravity.CENTER);
         failBtns.setVisibility(View.GONE);
@@ -259,7 +444,7 @@ public class AdActivity extends Activity {
         loadingOverlay.addView(failBtns, fbp);
         root.addView(loadingOverlay, new FrameLayout.LayoutParams(-1, -1));
 
-        // Top-right Skip countdown pill (shows "Loading Ad..." until real ad renders, then counts 15s -> 0s)
+        // Top-right Skip countdown pill
         skipBtn = new TextView(this);
         skipBtn.setText("Loading Ad...");
         skipBtn.setTextColor(Color.WHITE);
@@ -287,7 +472,7 @@ public class AdActivity extends Activity {
         bp.setMargins(Home.dp(this, 18), 0, 0, Home.dp(this, 24));
         root.addView(badge, bp);
 
-        // Full-screen Private DNS / AdBlocker block overlay
+        // Full-screen Private DNS / AdBlocker block overlay (100% English)
         LinearLayout blocked = new LinearLayout(this);
         blocked.setOrientation(LinearLayout.VERTICAL);
         blocked.setGravity(Gravity.CENTER);
@@ -302,7 +487,7 @@ public class AdActivity extends Activity {
         blocked.addView(bLogo, blp);
 
         TextView bHead = new TextView(this);
-        bHead.setText("Private DNS / AdBlocker Detected!");
+        bHead.setText("Private DNS / AdBlocker Detected");
         bHead.setTextColor(Home.ACCENT);
         bHead.setTextSize(20);
         bHead.setTypeface(null, Typeface.BOLD);
@@ -310,7 +495,7 @@ public class AdActivity extends Activity {
         blocked.addView(bHead);
 
         TextView bt = new TextView(this);
-        bt.setText("Server connect nahi ho sakta aur movie play nahi hogi.\n\nPlease phone Settings mein Private DNS / AdGuard OFF karein aur Retry dabaye.");
+        bt.setText("Cannot connect to the server and playback is disabled.\n\nPlease turn OFF Private DNS or any AdBlocker in your device Settings and press Retry.");
         bt.setTextColor(Color.WHITE);
         bt.setTextSize(15);
         bt.setGravity(Gravity.CENTER);
@@ -368,7 +553,14 @@ public class AdActivity extends Activity {
         }
     }
 
-    /** Confirms the loaded WebView page is an actual visible ad (not a redirect stub or "Information Center") before starting the 15s timer. */
+    private void cancelTvFailsafe() {
+        if (tvFailsafeSkip != null) {
+            ui.removeCallbacks(tvFailsafeSkip);
+            tvFailsafeSkip = null;
+        }
+    }
+
+    /** Verifies an actual visible ad rendered (rejects blank pages and dummy "Information Center" safe pages). */
     private void scheduleVerifyAd(WebView v, int checkCount) {
         cancelPendingVerify();
         pendingVerify = () -> {
@@ -379,8 +571,7 @@ public class AdActivity extends Activity {
                 + "var low=txt.toLowerCase();"
                 + "if(low.indexOf('information center')>=0 && low.indexOf('about this resource')>=0) return 'SAFE';"
                 + "var media=document.querySelectorAll('img,video,iframe,canvas,svg,button,a').length;"
-                + "var h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);"
-                + "if((txt.length>30 || media>=2) && h>80) return 'OK';"
+                + "if(txt.length>20 || media>=1) return 'OK';"
                 + "return 'WAIT';"
                 + "})()",
                 res -> {
@@ -397,7 +588,7 @@ public class AdActivity extends Activity {
                     }
                 });
         };
-        ui.postDelayed(pendingVerify, checkCount == 0 ? 900 : 1000);
+        ui.postDelayed(pendingVerify, checkCount == 0 ? 450 : 750);
     }
 
     private void startAdOnce() {
@@ -405,6 +596,24 @@ public class AdActivity extends Activity {
         adStarted = true;
         adWeb.onResume();
         adWeb.resumeTimers();
+
+        if (usingPreloaded) {
+            if (preloadedWasReady) {
+                // Instant (<1 second!) reveal of preloaded ad
+                revealAdAndStartTimer();
+                return;
+            }
+            // Preloaded WebView is already mid-load: check it immediately and set a short timeout
+            scheduleVerifyAd(adWeb, 0);
+            pendingAttemptTimeout = () -> {
+                if (!adLoaded && !isFinishing() && !adblockDetected) {
+                    usingPreloaded = false;
+                    tryNextOrFallback();
+                }
+            };
+            ui.postDelayed(pendingAttemptTimeout, App.tv ? 4500L : 6500L);
+            return;
+        }
         loadCurrentSmartlink();
     }
 
@@ -415,6 +624,8 @@ public class AdActivity extends Activity {
         adLoaded = false;
         countdownStarted = false;
         canSkip = false;
+        usingPreloaded = false;
+        preloadedWasReady = false;
         currentTry = 0;
         timeLeft = AD_DURATION_SEC;
         failBtns.setVisibility(View.GONE);
@@ -423,10 +634,13 @@ public class AdActivity extends Activity {
         loadSpinner.setVisibility(View.VISIBLE);
         statusText.setText("Connecting HANNUTV Sponsored...");
         skipBtn.setText("Loading Ad...");
+        skipBtn.setTextColor(Color.WHITE);
+        skipBtn.setBackground(Home.rounded(0xDD1A1721, Home.dp(this, 24)));
+        skipBtn.setFocusable(false);
         skipBtn.setVisibility(View.VISIBLE);
-        adWeb.setVisibility(View.INVISIBLE);
+        adWeb.setVisibility(View.VISIBLE);
         loadingOverlay.setVisibility(View.VISIBLE);
-        Warp.route(false, this::startAdOnce);
+        AdWebHelper.runDirectFast(this::startAdOnce);
     }
 
     private void loadCurrentSmartlink() {
@@ -445,7 +659,7 @@ public class AdActivity extends Activity {
                 tryNextOrFallback();
             }
         };
-        ui.postDelayed(pendingAttemptTimeout, 10000);
+        ui.postDelayed(pendingAttemptTimeout, App.tv ? 4500L : 8000L);
     }
 
     private void tryNextOrFallback() {
@@ -462,13 +676,14 @@ public class AdActivity extends Activity {
     private void revealAdAndStartTimer() {
         if (adLoaded || isFinishing() || adblockDetected) return;
         cancelPendingTimeouts();
+        cancelTvFailsafe();
         adLoaded = true;
         loadingOverlay.setVisibility(View.GONE);
         adWeb.setVisibility(View.VISIBLE);
         startCountdown();
     }
 
-    /** Fallback to Anti-Adblock Banner — countdown STILL waits until the banner actually renders an ad element! */
+    /** Fallback to Anti-Adblock Banner — countdown starts as soon as banner visibly renders. */
     private void startBannerFallback() {
         if (countdownStarted || isFinishing() || adblockDetected || adFailed) return;
         cancelPendingTimeouts();
@@ -480,10 +695,8 @@ public class AdActivity extends Activity {
         sponsorBox.removeAllViews();
         sponsorBox.addView(AdsterraBanner.create(this, () -> {
             if (isFinishing() || adblockDetected || countdownStarted) return;
-            if (pendingBannerTimeout != null) {
-                ui.removeCallbacks(pendingBannerTimeout);
-                pendingBannerTimeout = null;
-            }
+            cancelPendingTimeouts();
+            cancelTvFailsafe();
             adLoaded = true;
             loadSpinner.setVisibility(View.GONE);
             statusText.setText("HANNUTV Sponsored");
@@ -491,17 +704,19 @@ public class AdActivity extends Activity {
         }));
         sponsorBox.setVisibility(View.VISIBLE);
 
-        // If even banner fails to render after 14s (no network / blocked), offer Retry Ad instead of skipping without ad
-        pendingBannerTimeout = () -> {
-            if (!adLoaded && !countdownStarted && !isFinishing() && !adblockDetected) {
-                adFailed = true;
-                loadSpinner.setVisibility(View.GONE);
-                statusText.setText("Ad load nahi ho paya.\nInternet check karein aur Retry dabaye.");
-                skipBtn.setVisibility(View.GONE);
-                failBtns.setVisibility(View.VISIBLE);
-            }
-        };
-        ui.postDelayed(pendingBannerTimeout, 14000);
+        // On Mobile, if even the banner fails after 12s, show Retry Ad / Back in English (TV uses 10s auto-skip)
+        if (!App.tv) {
+            pendingBannerTimeout = () -> {
+                if (!adLoaded && !countdownStarted && !isFinishing() && !adblockDetected) {
+                    adFailed = true;
+                    loadSpinner.setVisibility(View.GONE);
+                    statusText.setText("Unable to load sponsored ad.\nPlease check your internet connection and tap Retry.");
+                    skipBtn.setVisibility(View.GONE);
+                    failBtns.setVisibility(View.VISIBLE);
+                }
+            };
+            ui.postDelayed(pendingBannerTimeout, 12000L);
+        }
     }
 
     private void startCountdown() {
@@ -512,6 +727,23 @@ public class AdActivity extends Activity {
         ui.post(tick);
     }
 
+    private void unlockSkipButton() {
+        canSkip = true;
+        skipBtn.setVisibility(View.VISIBLE);
+        skipBtn.setText("Skip Ad  \u25B6");
+        skipBtn.setTextColor(Color.BLACK);
+        skipBtn.setFocusable(true);
+        skipBtn.setFocusableInTouchMode(App.tv);
+        GradientDrawable normal = Home.rounded(Color.WHITE, Home.dp(AdActivity.this, 24));
+        GradientDrawable focus = Home.rounded(Color.WHITE, Home.dp(AdActivity.this, 24));
+        focus.setStroke(Home.dp(AdActivity.this, 3), Home.ACCENT);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_focused}, focus);
+        bg.addState(new int[0], normal);
+        skipBtn.setBackground(bg);
+        skipBtn.requestFocus();
+    }
+
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (isFinishing() || adblockDetected || tickerPaused) return;
@@ -520,18 +752,7 @@ public class AdActivity extends Activity {
                 timeLeft--;
                 ui.postDelayed(this, 1000);
             } else {
-                canSkip = true;
-                skipBtn.setText("Skip Ad  \u25B6");
-                skipBtn.setTextColor(Color.BLACK);
-                skipBtn.setFocusable(true);
-                GradientDrawable normal = Home.rounded(Color.WHITE, Home.dp(AdActivity.this, 24));
-                GradientDrawable focus = Home.rounded(Color.WHITE, Home.dp(AdActivity.this, 24));
-                focus.setStroke(Home.dp(AdActivity.this, 3), Home.ACCENT);
-                StateListDrawable bg = new StateListDrawable();
-                bg.addState(new int[]{android.R.attr.state_focused}, focus);
-                bg.addState(new int[0], normal);
-                skipBtn.setBackground(bg);
-                skipBtn.requestFocus();
+                unlockSkipButton();
             }
         }
     };
@@ -539,6 +760,7 @@ public class AdActivity extends Activity {
     private void showDnsBlocked() {
         adblockDetected = true;
         cancelPendingTimeouts();
+        cancelTvFailsafe();
         ui.removeCallbacks(tick);
         canSkip = false;
         blockOverlay.setVisibility(View.VISIBLE);
@@ -553,6 +775,18 @@ public class AdActivity extends Activity {
             } else {
                 adblockDetected = false;
                 blockOverlay.setVisibility(View.GONE);
+                if (App.tv) {
+                    cancelTvFailsafe();
+                    tvFailsafeSkip = () -> {
+                        if (!adLoaded && !countdownStarted && !adblockDetected && !isFinishing() && !navigated) {
+                            cancelPendingTimeouts();
+                            if (loadSpinner != null) loadSpinner.setVisibility(View.GONE);
+                            statusText.setText("HANNUTV Sponsored");
+                            unlockSkipButton();
+                        }
+                    };
+                    ui.postDelayed(tvFailsafeSkip, TV_NO_AD_SKIP_MS);
+                }
                 restartAdFlow();
             }
         });
@@ -606,14 +840,19 @@ public class AdActivity extends Activity {
         super.onPause();
     }
 
-    /** Back button is strictly locked while ad is loading and during the full 15-second countdown. */
+    /** Back button is strictly locked while ad loads & counts down; TV remote OK/Enter skips immediately once unlocked. */
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+        int k = e.getKeyCode();
+        if (k == KeyEvent.KEYCODE_BACK) {
             if (adblockDetected || adFailed) {
                 if (e.getAction() == KeyEvent.ACTION_UP) finish();
                 return true;
             }
             if (!canSkip) return true;
+        }
+        if (App.tv && canSkip && !adblockDetected && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            if (e.getAction() == KeyEvent.ACTION_UP) goNext();
+            return true;
         }
         return super.dispatchKeyEvent(e);
     }

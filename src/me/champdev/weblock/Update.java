@@ -75,7 +75,7 @@ final class Update {
             String ver = o.optString("version", o.optString("versionName", "")).trim();
             int code = o.optInt("versionCode", 0);
             String title = o.optString("title", "HANNUTV Update Available").trim();
-            String msg = o.optString("message", o.optString("notes", "Naya update aa gaya hai! Website se latest version download karein.")).trim();
+            String msg = o.optString("message", o.optString("notes", "A new update is available! Please download the latest version from our website.")).trim();
             String url = o.optString("url", WEBSITE_URL).trim();
             if (url.isEmpty()) url = WEBSITE_URL;
             boolean force = o.optBoolean("force", false);
@@ -106,7 +106,7 @@ final class Update {
             boolean hasNew = (code > 0 && code > installedCode()) || (!ver.isEmpty() && newer(ver, installed()));
             if (!hasNew) return;
             String title = App.prefs.getString("updateTitle", "HANNUTV Update Available");
-            String msg = App.prefs.getString("updateNotes", "Naya update aa gaya hai! Website se download karein.");
+            String msg = App.prefs.getString("updateNotes", "A new update is available! Please download the latest version from our website.");
             String url = App.prefs.getString("updateUrl", WEBSITE_URL);
             boolean force = App.prefs.getBoolean("updateForce", false);
             if (!force && !ver.isEmpty() && ver.equals(App.prefs.getString("updateSkip", ""))) return;
