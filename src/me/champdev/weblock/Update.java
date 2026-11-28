@@ -23,7 +23,7 @@ import java.util.function.Consumer;
 /** Checks Firebase Realtime Database for a HANNUTV update and sends users directly to the HANNUTV website. */
 final class Update {
     static final String FIREBASE_URL = "https://hannutv-54545-default-rtdb.firebaseio.com/update.json";
-    static final String WEBSITE_URL = "https://hannutv.blogspot.com";   // <-- Yahan apni HANNUTV website ka link daalo
+    static final String WEBSITE_URL = "https://YOUR-HANNUTV-WEBSITE.com";   // <-- Yahan apni HANNUTV website ka link daalo
     static final long EVERY = 3600L * 1000;
     static final int HOURLY = 7001, AT_BOOT = 7002;
     private static volatile boolean busy;
@@ -159,7 +159,7 @@ final class Update {
         updateBtn.setTextSize(15);
         updateBtn.setTypeface(null, android.graphics.Typeface.BOLD);
         updateBtn.setPadding(Home.dp(a, 22), Home.dp(a, 11), Home.dp(a, 22), Home.dp(a, 11));
-        updateBtn.setBackground(Home.rounded(Home.ACCENT, Home.dp(22)));
+        updateBtn.setBackground(Home.rounded(Home.ACCENT, Home.dp(a, 22)));
         updateBtn.setFocusable(true);
         btns.addView(updateBtn);
 
@@ -178,7 +178,7 @@ final class Update {
         box.addView(btns);
 
         AlertDialog dlg = new AlertDialog.Builder(a).setView(box).setCancelable(!force).create();
-        if (dlg.getWindow() != null) dlg.getWindow().setBackgroundDrawable(Home.rounded(Home.CARD, Home.dp(18)));
+        if (dlg.getWindow() != null) dlg.getWindow().setBackgroundDrawable(Home.rounded(Home.CARD, Home.dp(a, 18)));
         updateBtn.setOnClickListener(v -> {
             openWebsite(a, url);
             if (!force) dlg.dismiss();
