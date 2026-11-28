@@ -30,6 +30,18 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    // libwarp.so is started as a program from nativeLibraryDir (Warp.java), so the native libs must be extracted to disk.
+    // AGP ignores android:extractNativeLibs in the manifest; this is the setting that counts.
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+        // Several libraries ship the same license / notice files; they are not needed in the APK and must not fail packaging.
+        resources {
+            excludes += ['/META-INF/{AL2.0,LGPL2.1}', 'META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*']
+        }
+    }
+
     // Lint is not part of the APK build here: a lint warning must never stop assembleRelease.
     lint {
         checkReleaseBuilds false

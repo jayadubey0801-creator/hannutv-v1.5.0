@@ -85,7 +85,7 @@ public class AdActivity extends Activity {
         skipBtn.setTextSize(14);
         skipBtn.setTypeface(null, Typeface.BOLD);
         skipBtn.setPadding(Home.dp(this, 18), Home.dp(this, 10), Home.dp(this, 18), Home.dp(this, 10));
-        skipBtn.setBackground(Home.rounded(0xCC000000, Home.dp(24)));
+        skipBtn.setBackground(Home.rounded(0xCC000000, Home.dp(this, 24)));
         skipBtn.setFocusable(true);
         skipBtn.setOnClickListener(v -> {
             if (canSkip && !adblockDetected) goNext();
@@ -100,7 +100,7 @@ public class AdActivity extends Activity {
         badge.setTextSize(12);
         badge.setTypeface(null, Typeface.BOLD);
         badge.setPadding(Home.dp(this, 12), Home.dp(this, 5), Home.dp(this, 12), Home.dp(this, 5));
-        badge.setBackground(Home.rounded(0xFFFFC107, Home.dp(4)));
+        badge.setBackground(Home.rounded(0xFFFFC107, Home.dp(this, 4)));
         FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
         bp.setMargins(Home.dp(this, 20), 0, 0, Home.dp(this, 24));
         root.addView(badge, bp);
