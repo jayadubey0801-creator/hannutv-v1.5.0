@@ -16,19 +16,27 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Clean 320x50 Adsterra banner view: routes direct (bypasses WARP), keeps iframe redirects alive, opens user taps in browser. */
+/** Clean 320x50 Adsterra Anti-Adblock Banner for Home, Tabs, TitleActivity and AdActivity fallback. */
 final class AdsterraBanner {
     static final String KEY = "a39df283f6ad10c34e229e5715bceff5";
+    static final String SCRIPT_SRC = "https://bancadeltempoidea.org/22/a39df283f6ad10c34e229e5715bceff5";
+    static final String BASE_URL = "https://hannutv.blogspot.com/";
 
     private static final String HTML = "<!DOCTYPE html><html><head>"
-        + "<meta charset='utf-8'/>"
-        + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'/>"
-        + "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;}</style>"
+        + "<meta charset=\"utf-8\"/>"
+        + "<meta name=\"viewport\" content=\"width=320,initial-scale=1,maximum-scale=1,user-scalable=no\"/>"
+        + "<style>html,body{margin:0;padding:0;width:320px;height:50px;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;}</style>"
         + "</head><body>"
-        + "<script type='text/javascript'>"
-        + "atOptions={'key':'" + KEY + "','format':'iframe','height':50,'width':320,'params':{}};"
+        + "<script>"
+        + "atOptions = {"
+        + "'key' : '" + KEY + "',"
+        + "'format' : 'iframe',"
+        + "'height' : 50,"
+        + "'width' : 320,"
+        + "'params' : {}"
+        + "};"
         + "</script>"
-        + "<script type='text/javascript' src='https://www.highperformanceformat.com/" + KEY + "/invoke.js'></script>"
+        + "<script data-cfasync=\"false\" src=\"" + SCRIPT_SRC + "\"></script>"
         + "</body></html>";
 
     static View create(Context ctx) {
@@ -68,8 +76,8 @@ final class AdsterraBanner {
             s.setSupportMultipleWindows(false);
             s.setAllowContentAccess(true);
             s.setCacheMode(WebSettings.LOAD_DEFAULT);
-            s.setLoadWithOverviewMode(true);
-            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(false);
+            s.setUseWideViewPort(false);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             s.setUserAgentString(s.getUserAgentString().replace("; wv", "").replace(" Version/4.0", ""));
             CookieManager.getInstance().setAcceptCookie(true);
@@ -78,7 +86,7 @@ final class AdsterraBanner {
             wv.setWebChromeClient(new WebChromeClient());
             wv.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                    // CRITICAL: never block Adsterra's own iframe/script redirects; only open external browser on actual user tap
+                    // Only open external browser when the user physically taps the banner
                     if (!r.hasGesture()) return false;
                     String u = r.getUrl().toString();
                     if (u.startsWith("http")) {
@@ -94,24 +102,7 @@ final class AdsterraBanner {
             });
 
             box.addView(wv, new FrameLayout.LayoutParams(Home.dp(ctx, 320), Home.dp(ctx, 50), Gravity.CENTER));
-
-            Runnable load = () -> {
-                try {
-                    wv.onResume();
-                    wv.resumeTimers();
-                    wv.loadDataWithBaseURL("https://hannutv.blogspot.com/", HTML, "text/html", "UTF-8", null);
-                } catch (Throwable ignored) { }
-            };
-
-            // Route WebView direct (bypass Cloudflare WARP) so Adsterra doesn't serve blank ads to WARP proxy IPs
-            if (WebActivity.active == null) {
-                Warp.whenSettled(() -> {
-                    if (WebActivity.active == null) Warp.route(false, load);
-                    else load.run();
-                });
-            } else {
-                load.run();
-            }
+            wv.loadDataWithBaseURL(BASE_URL, HTML, "text/html", "UTF-8", null);
         } catch (Throwable ignored) { }
 
         return wrap;

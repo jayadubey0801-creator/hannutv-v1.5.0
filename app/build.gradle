@@ -69,5 +69,5 @@ dependencies {
     implementation 'com.google.firebase:firebase-config'
     implementation 'com.google.firebase:firebase-messaging'
 
-    implementation 'com.unity3d.ads:unity-ads:4.12.5'
+
 }
