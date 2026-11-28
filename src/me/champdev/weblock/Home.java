@@ -890,9 +890,10 @@ public class Home extends Activity {
         warpChip.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         r.addView(warpChip);
         updateChips();
-        ImageView bell = iconButton(R.drawable.ic_hannu_bell, "Notifications", v -> hannuNotifications());
-        bell.setColorFilter(HannuNotifs.unread(this) > 0 ? ACCENT : TEXT);
-        bar.addView(bell);
+        ImageView tvBell = iconButton(R.drawable.ic_hannu_bell, "Notifications", v -> hannuNotifications());
+        tvBell.setColorFilter(HannuNotifs.unread(this) > 0 ? ACCENT : TEXT);
+        ((LinearLayout.LayoutParams) tvBell.getLayoutParams()).setMargins(0, dp(6), 0, 0);
+        r.addView(tvBell);
         gear = iconButton(R.drawable.ic_settings, App.t(R.string.home_tab_settings), v -> selectTab(SETTINGS));
         ((LinearLayout.LayoutParams) gear.getLayoutParams()).setMargins(0, dp(6), 0, 0);
         r.addView(gear);
@@ -1058,6 +1059,9 @@ public class Home extends Activity {
         warpChip = chip(v -> toggleWarp());
         bar.addView(warpChip);
         updateChips();
+        ImageView bell = iconButton(R.drawable.ic_hannu_bell, "Notifications", v -> hannuNotifications());
+        bell.setColorFilter(HannuNotifs.unread(this) > 0 ? ACCENT : TEXT);
+        bar.addView(bell);
         gear = iconButton(R.drawable.ic_settings, App.t(R.string.home_tab_settings), v -> selectTab(SETTINGS));
         ((LinearLayout.LayoutParams) gear.getLayoutParams()).setMargins(0, 0, dp(6), 0);
         bar.addView(gear);
