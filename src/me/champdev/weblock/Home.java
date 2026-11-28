@@ -721,13 +721,24 @@ public class Home extends Activity {
             .putExtra("poster", t.poster).putExtra("anime", t.anime).putExtra("tmdb", t.tmdb));
     }
 
+    /** Swaps Server 1 and Server 2 globally (so former Server 2 becomes Server 1 and former Server 1 becomes Server 2). */
+    static List<Sites.Site> swapFirstTwo(List<Sites.Site> list) {
+        if (list == null || list.size() < 2) return list;
+        List<Sites.Site> out = new ArrayList<>(list);
+        Sites.Site first = out.get(0);
+        out.set(0, out.get(1));
+        out.set(1, first);
+        return out;
+    }
+
     /** One row of site cards. Picks come first; a long category shows its first batch and an "All" card for the rest. */
     void siteRow(String category, List<Sites.Site> sites) {
+        List<Sites.Site> ordered = swapFirstTwo(sites);
         LinearLayout row = row();
-        boolean more = sites.size() > Sites.ROW_MAX + 2;
-        List<Sites.Site> shown = more ? sites.subList(0, Sites.ROW_MAX) : sites;
+        boolean more = ordered.size() > Sites.ROW_MAX + 2;
+        List<Sites.Site> shown = more ? ordered.subList(0, Sites.ROW_MAX) : ordered;
         for (int i = 0; i < shown.size(); i++) row.addView(siteCard(shown.get(i), true, i + 1));
-        if (more) row.addView(allCard(category, sites.size()));
+        if (more) row.addView(allCard(category, ordered.size()));
     }
 
     void confirmClearFavorites(int n) {
@@ -1333,7 +1344,7 @@ public class Home extends Activity {
             if (sites == null) continue;
             col.addView(heading(App.t(cat.equals(Cats.LIVE) ? R.string.home_live_tv_count : R.string.home_sports_sites_count, sites.size())));
             Grid grid = new Grid(col);
-            for (Sites.Site s : sites) grid.add(s);
+            for (Sites.Site s : swapFirstTwo(sites)) grid.add(s);
         }
     }
 

@@ -25,7 +25,10 @@ import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.net.http.SslError;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.webkit.SslErrorHandler;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
@@ -121,7 +124,7 @@ public class WebActivity extends Activity {
     WebChromeClient.FileChooserParams fileParams;
     View fullscreen;
     WebChromeClient.CustomViewCallback fullscreenCb;
-    String spatnav;
+    String spatnav, frameHook;
     Pointer pointer;
     final Sniffer sniffer = new Sniffer(this::onSeen, this::onStream);
     boolean resumed;
@@ -428,7 +431,7 @@ public class WebActivity extends Activity {
         android.view.WindowManager.LayoutParams wp = getWindow().getAttributes();
         wp.preferredRefreshRate = 60f;
         getWindow().setAttributes(wp);
-        if (App.tv) pointer = new Pointer(this, new Pointer.Host() {
+        if (App.tv && !stealthMode) pointer = new Pointer(this, new Pointer.Host() {
             @Override public View target() { return fullscreen != null ? fullscreen : web; }
             @Override public WebView web() { return web; }
             @Override public boolean deliver(KeyEvent e) { return WebActivity.super.dispatchKeyEvent(e); }
@@ -458,12 +461,11 @@ public class WebActivity extends Activity {
         s.setDisplayZoomControls(false);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        // Dark pages: API 29-32 force dark, 33+ algorithmic darkening (needs the dark AppTheme on the WebView's context, see below)
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         if (android.os.Build.VERSION.SDK_INT >= 33) s.setAlgorithmicDarkeningAllowed(true);
         else if (android.os.Build.VERSION.SDK_INT >= 29) s.setForceDark(WebSettings.FORCE_DARK_ON);
-        // Look like plain Chrome so sites don't block the embedded browser
-        s.setUserAgentString(s.getUserAgentString().replace("; wv", "").replace(" Version/4.0", ""));
+        // Clean Mobile Chrome UA (preserving real Chromium version) so TV gets the exact same fast-playing mobile stream page as phones
+        s.setUserAgentString(AdWebHelper.cleanChromeUa(s.getUserAgentString()));
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
         web.setWebViewClient(new WebViewClient() {
@@ -490,7 +492,13 @@ public class WebActivity extends Activity {
                 return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
             }
 
-            @Override public void onPageStarted(WebView v, String url, Bitmap f) { mainNavAt = SystemClock.uptimeMillis(); pageError = false; }
+            @Override public void onPageStarted(WebView v, String url, Bitmap f) {
+                mainNavAt = SystemClock.uptimeMillis();
+                pageError = false;
+                if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    v.evaluateJavascript(frameHook, null);
+                }
+            }
 
             @Override public void doUpdateVisitedHistory(WebView v, String url, boolean reload) {
                 mainNavAt = SystemClock.uptimeMillis();
@@ -505,15 +513,16 @@ public class WebActivity extends Activity {
                 if (pageError) return;
                 cloudflareCheck(v);
                 v.evaluateJavascript(DL_HOOK, null);
+                if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) v.evaluateJavascript(frameHook, null);
                 if (spatnav != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) v.evaluateJavascript(spatnav, null);
                 if (pointer != null && pointer.on) v.evaluateJavascript("window.__fpClear&&__fpClear()", null);
                 String q = pendingQuery;
                 if (q != null && searchTries++ < 4) { step(App.t(R.string.web_step_search), null); autosearch(v, q, false); }
-                else if (pendingPick != null && searchTries++ < 8) { step(App.t(R.string.web_step_search), null); autosearch(v, pendingPick, true); }   // a results page that loaded anew
+                else if (pendingPick != null && searchTries++ < 8) { step(App.t(R.string.web_step_search), null); autosearch(v, pendingPick, true); }
                 if (playAfterLoad) {
                     playAfterLoad = false;
                     step(stealthMode ? "Preparing HD Stream..." : App.t(R.string.web_step_play), sorry());
-                    for (long at : new long[]{1500, 3500, 6500, 10000}) App.main.postDelayed(() -> { if (!sniffer.has() && !isFinishing() && !isDestroyed()) v.evaluateJavascript("postMessage({fp:'play'},'*')", null); }, at);
+                    scheduleAutoKickPlay(v);
                 }
                 if (episodeAfterLoad != null && pendingPick == null) {   // on the show's page, not the search
                     int[] ep = episodeAfterLoad;
@@ -530,6 +539,12 @@ public class WebActivity extends Activity {
                 if (opening != null && opening.getVisibility() == View.VISIBLE) fail(sorry());
             }
 
+            @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError err) {
+                // CRITICAL for older Android TV boxes with outdated CA certificates on embed video iframes
+                if (App.tv) h.proceed();
+                else super.onReceivedSslError(v, h, err);
+            }
+
             @Override public void onReceivedHttpAuthRequest(WebView v, HttpAuthHandler h, String host, String realm) {
                 httpAuth(h, host, realm);
             }
@@ -538,13 +553,13 @@ public class WebActivity extends Activity {
         web.setDownloadListener(this::download);
         web.addJavascriptInterface(new Bridge(), "AnantPlay");
 
-        // assets/frame.js: pauses the page's players and finds its server list, in every frame
+        // assets/frame.js: pauses the page's players and finds its server list, in every frame (with onPageStarted/Finished fallback for older TV WebViews)
         try {
-            String frameHook = "window.__apLate=" + Sites.lateHosts() + ";" + Sites.readAll(getAssets().open("frame.js"));
+            frameHook = "window.__apLate=" + Sites.lateHosts() + ";" + Sites.readAll(getAssets().open("frame.js"));
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
                 WebViewCompat.addDocumentStartJavaScript(web, frameHook, Collections.singleton("*"));
         } catch (IOException ignored) { }
-        if (App.tv) {
+        if (App.tv && !stealthMode) {
             try {
                 // roles.js (what things are) goes first; spatnav.js (what to do about them) uses it
                 spatnav = Sites.readAll(getAssets().open("roles.js")) + "\n" + Sites.readAll(getAssets().open("spatnav.js"));
@@ -635,6 +650,53 @@ public class WebActivity extends Activity {
                 });
             });
         });
+    }
+
+    /** Reliably triggers playback behind the dark HANNUTV curtain on both Mobile and slower Android TVs. */
+    void scheduleAutoKickPlay(WebView v) {
+        final String fallbackClickJs =
+            "(function(){try{"
+            + "postMessage({fp:'play'},'*');"
+            + "var vids=document.querySelectorAll('video');"
+            + "for(var i=0;i<vids.length;i++){try{vids[i].play().catch(function(){});}catch(e){}}"
+            + "var btns=document.querySelectorAll('button,[role=button],.play,.vjs-big-play-button,.plyr__control--overlaid,[class*=play-btn],[aria-label*=Play],[aria-label*=play]');"
+            + "for(var j=0;j<btns.length;j++){"
+            + "  var r=btns[j].getBoundingClientRect();"
+            + "  if(r.width>=24&&r.height>=24&&r.top>=0&&r.top<window.innerHeight){try{btns[j].click();}catch(e){} break;}"
+            + "}"
+            + "}catch(e){}})()";
+
+        for (long at : new long[]{1200, 3000, 6000, 10000, 15000}) {
+            App.main.postDelayed(() -> {
+                if (!sniffer.has() && !isFinishing() && !isDestroyed() && v != null) {
+                    if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        v.evaluateJavascript(frameHook, null);
+                    }
+                    v.evaluateJavascript(fallbackClickJs, null);
+                }
+            }, at);
+        }
+
+        // Dispatch a genuine isTrusted=true touch tap at center of hidden WebView on TV/stealth if stream hasn't started
+        for (long tapAt : new long[]{4500, 9500}) {
+            App.main.postDelayed(() -> {
+                if (!stealthMode || sniffer.has() || isFinishing() || isDestroyed() || v == null) return;
+                int w = v.getWidth(), h = v.getHeight();
+                if (w < 100 || h < 100) return;
+                long now = SystemClock.uptimeMillis();
+                float cx = w * 0.5f, cy = h * 0.45f;
+                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0);
+                MotionEvent up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0);
+                try {
+                    v.dispatchTouchEvent(down);
+                    v.dispatchTouchEvent(up);
+                } catch (Throwable ignored) { }
+                finally {
+                    down.recycle();
+                    up.recycle();
+                }
+            }, tapAt);
+        }
     }
 
     // Sites fill in the poster (og:image) a few seconds after the title, so look twice
@@ -987,12 +1049,7 @@ public class WebActivity extends Activity {
                 if (ep == null) {
                     if (!stealthMode) { hideOpening(); return; }
                     step("Preparing HD Stream...", null);
-                    for (long at : new long[]{1500, 3500, 6500, 10000}) {
-                        App.main.postDelayed(() -> {
-                            if (!sniffer.has() && !isFinishing() && !isDestroyed())
-                                web.evaluateJavascript("postMessage({fp:'play'},'*')", null);
-                        }, at);
-                    }
+                    scheduleAutoKickPlay(web);
                     return;
                 }
                 episodeAfterLoad = null;
@@ -1181,7 +1238,7 @@ public class WebActivity extends Activity {
         opening.setVisibility(View.VISIBLE);
         App.main.removeCallbacks(openingGiveUp);
         openingGiveUp = () -> fail(giveUp);
-        App.main.postDelayed(openingGiveUp, stealthMode ? 28000 : 40000);
+        App.main.postDelayed(openingGiveUp, stealthMode ? (App.tv ? 38000 : 28000) : 40000);
     }
 
     void fail(String note) {

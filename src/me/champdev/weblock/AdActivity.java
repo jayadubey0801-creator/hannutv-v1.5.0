@@ -37,10 +37,11 @@ import java.util.List;
 
 /**
  * High-Speed Adsterra Full-Screen Skippable Ad Activity (Mobile & Android TV):
- * - Background pre-warming (AdActivity.preload) so the ad appears in ~1 second on click!
- * - Minimum 15-second countdown once ad visibly loads; Back button strictly locked during load & countdown.
- * - Android TV failsafe: if no ad loads within 10 seconds on TV, Skip Ad button unlocks automatically
- *   and receives D-pad focus so TV users never get stuck.
+ * - Mobile: background WebView preloading so ads open in <1 second.
+ * - Android TV: DNS pre-warming + fresh Activity-context WebView (NEVER reparents offscreen
+ *   Application-context WebView, completely eliminating Android TV's black GPU texture bug!).
+ * - Minimum 15-second countdown starts ONLY after real visible ad content renders on screen.
+ * - Android TV failsafe: if no ad renders within 10s on TV, Skip Ad unlocks with D-pad focus.
  * - 100% English UI everywhere (including Private DNS / AdBlocker warning screen).
  */
 public class AdActivity extends Activity {
@@ -51,13 +52,13 @@ public class AdActivity extends Activity {
 
     // <-- Paste your Active Smartlink_1 and Smartlink_2 URLs here (from Adsterra COPY LINK) -->
     static final String[] SMARTLINKS = {
-        "https://auctionr.org/4/7f69e3c1e8d8d7702a74f619d3514525",
+        "https://asiafilm.org/4/6a0072dfddbd45e6f448fa2a00d2df90",
         "https://asiafilm.org/4/6a0072dfddbd45e6f448fa2a00d2df90"
     };
 
     private static int nextLinkIdx = 0;
 
-    // ---- Background Preloader so ads open in <1 second on BOTH Mobile and Android TV ----
+    // ---- Background Preloader (Mobile WebView preload; TV DNS-only prewarm) ----
     private static final Handler globalUi = new Handler(Looper.getMainLooper());
     private static MutableContextWrapper preloadedCtx;
     private static WebView preloadedWeb;
@@ -74,14 +75,17 @@ public class AdActivity extends Activity {
         return out;
     }
 
-    /** Kept so App.java compiles cleanly. */
     public static void init(Context ctx) {
         if (ctx != null) globalUi.postDelayed(() -> preload(ctx), 1500);
     }
 
-    /** Pre-warms a WebView + loads the next Adsterra Smartlink in background while user browses Home/Title. */
     public static void preload(Context ctx) {
         if (ctx == null || App.app == null) return;
+        AdWebHelper.prewarmDns(SMARTLINKS);
+        // CRITICAL: Never reparent an offscreen MutableContextWrapper WebView on Android TV
+        // (Mali/Amlogic TV GPUs paint reparented Application-context WebViews solid black!)
+        if (App.tv) return;
+
         globalUi.post(() -> {
             if (WebActivity.active != null) return;
             if (DnsGuard.hasKnownPrivateDns(App.app)) return;
@@ -90,7 +94,7 @@ public class AdActivity extends Activity {
 
             long age = SystemClock.elapsedRealtime() - preloadedAt;
             if (preloadedWeb != null && (preloadReady || preloadLoading) && age < PRELOAD_MAX_AGE_MS) {
-                return;   // already warm and fresh
+                return;
             }
             discardPreload();
 
@@ -103,7 +107,7 @@ public class AdActivity extends Activity {
             try {
                 MutableContextWrapper mc = new MutableContextWrapper(App.app);
                 WebView wv = new WebView(mc);
-                wv.setBackgroundColor(0xFF0A090E);
+                wv.setBackgroundColor(Color.WHITE);
                 AdWebHelper.configureChromeLike(wv, true);
                 preloadedCtx = mc;
                 preloadedWeb = wv;
@@ -116,10 +120,6 @@ public class AdActivity extends Activity {
                     }
                     @Override public void onPageStarted(WebView v, String url, Bitmap favicon) {
                         AdWebHelper.injectShimFallback(v);
-                    }
-                    @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                        if (App.tv) handler.proceed();
-                        else super.onReceivedSslError(view, handler, error);
                     }
                     @Override public void onPageFinished(WebView v, String url) {
                         if (v != preloadedWeb || preloadReady) return;
@@ -242,7 +242,6 @@ public class AdActivity extends Activity {
                 if (blocked) showDnsBlocked();
             });
 
-            // Android TV failsafe: if no ad finishes loading within 10s, unlock Skip Ad button automatically
             if (App.tv) {
                 tvFailsafeSkip = () -> {
                     if (!adLoaded && !countdownStarted && !adblockDetected && !isFinishing() && !navigated) {
@@ -348,9 +347,9 @@ public class AdActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFF0A090E);
 
-        // Adopt pre-warmed WebView if available and fresh (instant ~1s ad display!)
+        // Adopt preloaded WebView ONLY on Mobile; on TV ALWAYS create fresh Activity-context WebView!
         long age = SystemClock.elapsedRealtime() - preloadedAt;
-        if (preloadedWeb != null && preloadedCtx != null && age < PRELOAD_MAX_AGE_MS) {
+        if (!App.tv && preloadedWeb != null && preloadedCtx != null && age < PRELOAD_MAX_AGE_MS) {
             adWeb = preloadedWeb;
             preloadedCtx.setBaseContext(this);
             usingPreloaded = true;
@@ -364,21 +363,19 @@ public class AdActivity extends Activity {
         } else {
             discardPreload();
             adWeb = new WebView(this);
-            adWeb.setBackgroundColor(0xFF0A090E);
+            adWeb.setBackgroundColor(Color.WHITE);
             AdWebHelper.configureChromeLike(adWeb, true);
         }
 
-        // Keep adWeb ALWAYS VISIBLE behind loadingOverlay so Android TV Chromium never throttles JS/rendering!
         adWeb.setVisibility(View.VISIBLE);
         if (App.tv) {
-            // Prevent TV D-pad focus from getting trapped inside the ad WebView
             adWeb.setFocusable(false);
             adWeb.setFocusableInTouchMode(false);
         }
         attachAdWebClient(adWeb);
         root.addView(adWeb, new FrameLayout.LayoutParams(-1, -1));
 
-        // Dark loading overlay (sits on top of adWeb until an actual ad is verified loaded)
+        // Dark loading overlay (covers adWeb until real visible ad content renders)
         loadingOverlay = new LinearLayout(this);
         loadingOverlay.setOrientation(LinearLayout.VERTICAL);
         loadingOverlay.setGravity(Gravity.CENTER);
@@ -560,18 +557,26 @@ public class AdActivity extends Activity {
         }
     }
 
-    /** Verifies an actual visible ad rendered (rejects blank pages and dummy "Information Center" safe pages). */
+    /** Verifies real non-zero viewport & visible ad elements (never starts timer on blank or "Information Center"). */
     private void scheduleVerifyAd(WebView v, int checkCount) {
         cancelPendingVerify();
         pendingVerify = () -> {
             if (isFinishing() || adblockDetected || adLoaded || v == null) return;
             v.evaluateJavascript(
                 "(function(){"
+                + "var vw=document.documentElement?document.documentElement.clientWidth:0;"
+                + "var vh=document.documentElement?document.documentElement.clientHeight:0;"
+                + "if(vw<120||vh<120) return 'WAIT';"
                 + "var txt=((document.body&&document.body.innerText)||'').trim();"
                 + "var low=txt.toLowerCase();"
                 + "if(low.indexOf('information center')>=0 && low.indexOf('about this resource')>=0) return 'SAFE';"
-                + "var media=document.querySelectorAll('img,video,iframe,canvas,svg,button,a').length;"
-                + "if(txt.length>20 || media>=1) return 'OK';"
+                + "var vis=0;"
+                + "var els=document.querySelectorAll('img,video,iframe,canvas,svg,button,a');"
+                + "for(var i=0;i<els.length;i++){"
+                + "  var r=els[i].getBoundingClientRect();"
+                + "  if(r.width>=24&&r.height>=24){vis++;break;}"
+                + "}"
+                + "if(vis>0 || txt.length>25) return 'OK';"
                 + "return 'WAIT';"
                 + "})()",
                 res -> {
@@ -599,11 +604,9 @@ public class AdActivity extends Activity {
 
         if (usingPreloaded) {
             if (preloadedWasReady) {
-                // Instant (<1 second!) reveal of preloaded ad
                 revealAdAndStartTimer();
                 return;
             }
-            // Preloaded WebView is already mid-load: check it immediately and set a short timeout
             scheduleVerifyAd(adWeb, 0);
             pendingAttemptTimeout = () -> {
                 if (!adLoaded && !isFinishing() && !adblockDetected) {
@@ -611,7 +614,7 @@ public class AdActivity extends Activity {
                     tryNextOrFallback();
                 }
             };
-            ui.postDelayed(pendingAttemptTimeout, App.tv ? 4500L : 6500L);
+            ui.postDelayed(pendingAttemptTimeout, 6500L);
             return;
         }
         loadCurrentSmartlink();
@@ -680,10 +683,11 @@ public class AdActivity extends Activity {
         adLoaded = true;
         loadingOverlay.setVisibility(View.GONE);
         adWeb.setVisibility(View.VISIBLE);
+        adWeb.requestLayout();
+        adWeb.invalidate();
         startCountdown();
     }
 
-    /** Fallback to Anti-Adblock Banner — countdown starts as soon as banner visibly renders. */
     private void startBannerFallback() {
         if (countdownStarted || isFinishing() || adblockDetected || adFailed) return;
         cancelPendingTimeouts();
@@ -704,7 +708,6 @@ public class AdActivity extends Activity {
         }));
         sponsorBox.setVisibility(View.VISIBLE);
 
-        // On Mobile, if even the banner fails after 12s, show Retry Ad / Back in English (TV uses 10s auto-skip)
         if (!App.tv) {
             pendingBannerTimeout = () -> {
                 if (!adLoaded && !countdownStarted && !isFinishing() && !adblockDetected) {
@@ -840,7 +843,6 @@ public class AdActivity extends Activity {
         super.onPause();
     }
 
-    /** Back button is strictly locked while ad loads & counts down; TV remote OK/Enter skips immediately once unlocked. */
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
         if (k == KeyEvent.KEYCODE_BACK) {

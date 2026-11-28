@@ -19,7 +19,8 @@ public class TitleActivity extends Home {
     final Catalog.Title t = new Catalog.Title();
     static final int PAGE = 100;   // episode rows added at a time as the page is scrolled
     int season = 1, shownEps = PAGE;
-    boolean refocus = true, adShownThisTitle = false;   // TV: land on Watch when the screen first appears, not after every season click
+    boolean refocus = true, adShownThisTitle = false;
+    View bannerView;   // TV: land on Watch when the screen first appears, not after every season click
 
     @Override boolean tabs() { return false; }
 
@@ -204,7 +205,9 @@ public class TitleActivity extends Home {
         buttons.setClipChildren(false);
         scroller.addView(buttons);
         col.addView(scroller);
-        col.addView(AdsterraBanner.create(this));
+        if (bannerView == null) bannerView = AdsterraBanner.create(this);
+        else if (bannerView.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) bannerView.getParent()).removeView(bannerView);
+        col.addView(bannerView);
         if (firstCard == null) firstCard = watch;
 
         if (sites.isEmpty()) sourcesNote(Sources.SITES);
@@ -333,11 +336,14 @@ public class TitleActivity extends Home {
         List<Sites.Site> out = new ArrayList<>();
         out.addAll(Sites.favorites());
         if (row != null) for (Sites.Site s : row) if (!Sites.has(out, s.url) && out.size() < 30) out.add(s);
-        return out;
+        return swapFirstTwo(out);
     }
 
-    /** The site picked last time for this kind (anime keeps its own), else the first option. */
+    /** The site picked last time for this kind (anime keeps its own), else the new Server 1. */
     Sites.Site chosen() {
+        if (!App.prefs.getBoolean("server12Swapped", false)) {
+            App.prefs.edit().putBoolean("server12Swapped", true).remove("watchsite").remove("watchsite:anime").apply();
+        }
         List<Sites.Site> options = options();
         String url = App.prefs.getString(siteKey(), "");
         for (Sites.Site s : options) if (s.url.equals(url)) return s;

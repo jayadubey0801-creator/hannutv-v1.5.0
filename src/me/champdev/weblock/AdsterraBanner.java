@@ -3,7 +3,6 @@ package me.champdev.weblock;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.Color;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Message;
@@ -12,6 +11,7 @@ import android.view.View;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -19,11 +19,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Clean 320x50 Adsterra Banner optimized for BOTH Android Mobile & Android TV:
- * - Always keeps WebView VISIBLE with alpha=1f so Android TV Chromium never throttles JS/layout
- * - Checks entire document.body (not just #slot) for injected ad elements
- * - Uses AdWebHelper (Mobile Chrome UA on TV + fast direct route without waiting for WARP)
- * - Fast 2.0s fallback from Anti-Adblock script to highperformanceformat.com invoke.js
+ * Clean 320x50 Adsterra Banner engineered for BOTH Android Mobile & Android TV:
+ * - Avoids clipToOutline & transparent WebView on Android TV (prevents Mali/Amlogic blank surface bug)
+ * - Uses 1:1 CSS pixel viewport (useWideViewPort=false) so 320x50 fills the 320dp x 50dp slot cleanly
+ * - Preserves device's real Chromium version (no Sec-CH-UA mismatch)
+ * - Fast 2.0s auto-fallback from Anti-Adblock script to highperformanceformat.com invoke.js
  */
 final class AdsterraBanner {
     static final String KEY = "a39df283f6ad10c34e229e5715bceff5";
@@ -35,7 +35,7 @@ final class AdsterraBanner {
         + "<meta charset=\"utf-8\"/>"
         + "<meta name=\"viewport\" content=\"width=320,initial-scale=1.0,maximum-scale=1.0,user-scalable=no\"/>"
         + "<style>"
-        + "html,body{margin:0;padding:0;width:320px;height:50px;background:transparent;overflow:hidden;text-align:center;}"
+        + "html,body{margin:0;padding:0;width:320px;height:50px;background:#1A1721;overflow:hidden;text-align:center;}"
         + "#slot{width:320px;height:50px;margin:0 auto;overflow:hidden;position:relative;}"
         + "iframe,img,ins,a{max-width:320px!important;max-height:50px!important;border:0!important;}"
         + "</style>"
@@ -75,30 +75,36 @@ final class AdsterraBanner {
         wrap.setLayoutParams(wlp);
 
         FrameLayout box = new FrameLayout(ctx);
-        box.setBackground(Home.rounded(Home.CARD, Home.dp(ctx, 10)));
-        box.setClipToOutline(true);
+        box.setBackground(Home.rounded(Home.CARD, Home.dp(ctx, App.tv ? 4 : 10)));
+        // CRITICAL: Never setClipToOutline(true) around a hardware-accelerated WebView on Android TV GPUs
+        if (!App.tv) box.setClipToOutline(true);
         box.setFocusable(false);
         wrap.addView(box, new LinearLayout.LayoutParams(Home.dp(ctx, 326), Home.dp(ctx, 56)));
 
+        final boolean[] notified = {false};
+
+        // Opaque WebView sits at index 0; "HANNUTV Sponsored" label sits ON TOP until ad renders (then hides)
         TextView label = new TextView(ctx);
         label.setText("HANNUTV Sponsored");
         label.setTextColor(Home.MUTED);
         label.setTextSize(11);
         label.setGravity(Gravity.CENTER);
-        box.addView(label, new FrameLayout.LayoutParams(-1, -1));
-
-        final boolean[] notified = {false};
+        label.setBackgroundColor(Home.CARD);
 
         try {
             WebView wv = new WebView(ctx);
-            wv.setBackgroundColor(Color.TRANSPARENT);
-            wv.setAlpha(1f);   // ALWAYS 1f so Android TV Chromium never throttles or skips rendering!
+            wv.setBackgroundColor(Home.CARD);   // Opaque background avoids TV GPU transparent-surface blank bug
             wv.setVisibility(View.VISIBLE);
             wv.setVerticalScrollBarEnabled(false);
             wv.setHorizontalScrollBarEnabled(false);
             wv.setFocusable(false);
             wv.setFocusableInTouchMode(false);
             AdWebHelper.configureChromeLike(wv, true);
+
+            // Force 1:1 CSS px == dp so 320x50 banner always fills 320dp x 50dp cleanly on TV & Mobile
+            WebSettings s = wv.getSettings();
+            s.setUseWideViewPort(false);
+            s.setLoadWithOverviewMode(false);
 
             wv.setWebChromeClient(new WebChromeClient() {
                 @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
@@ -151,7 +157,6 @@ final class AdsterraBanner {
                 }
 
                 @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                    // Older Android TV boxes often have outdated root CA certs for ad CDN domains
                     if (App.tv) handler.proceed();
                     else super.onReceivedSslError(view, handler, error);
                 }
@@ -174,6 +179,7 @@ final class AdsterraBanner {
                                 res -> {
                                     if ("1".equals(res)) {
                                         label.setVisibility(View.GONE);
+                                        v.invalidate();
                                         if (!notified[0] && onAdLoaded != null) {
                                             notified[0] = true;
                                             onAdLoaded.run();
@@ -189,6 +195,7 @@ final class AdsterraBanner {
             });
 
             box.addView(wv, new FrameLayout.LayoutParams(Home.dp(ctx, 320), Home.dp(ctx, 50), Gravity.CENTER));
+            box.addView(label, new FrameLayout.LayoutParams(Home.dp(ctx, 320), Home.dp(ctx, 50), Gravity.CENTER));
 
             wv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 @Override public void onViewAttachedToWindow(View v) { }
@@ -210,7 +217,9 @@ final class AdsterraBanner {
                     wv.loadDataWithBaseURL(BASE_URL, HTML, "text/html", "UTF-8", null);
                 } catch (Throwable ignored) { }
             });
-        } catch (Throwable ignored) { }
+        } catch (Throwable ignored) {
+            box.addView(label, new FrameLayout.LayoutParams(-1, -1));
+        }
 
         return wrap;
     }
