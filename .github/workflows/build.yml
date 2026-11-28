@@ -22,10 +22,10 @@ jobs:
           cache-dependency-path: warp/go.sum
 
       - name: Build WARP helper
-        run: warp/build.sh
+        run: sh warp/build.sh
 
       - name: Fetch adblock asset
-        run: scripts/fetch-assets.sh
+        run: sh scripts/fetch-assets.sh
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
