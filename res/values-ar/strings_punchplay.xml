@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="punchplay_help">يحدّد الأفلام والحلقات التي تشاهدها في المشغّل كمُشاهَدة على PunchPlay، وهو متتبّع مجاني. للعناوين المفتوحة من أفلام أو مسلسلات أو أنمي.</string>
+    <string name="punchplay_disconnect_title">قطع الاتصال بـ PunchPlay؟</string>
+    <string name="punchplay_disconnect_msg">سيتوقف HANNUTV عن إخبار PunchPlay بما تشاهده. يبقى سجلك على PunchPlay.</string>
+    <string name="punchplay_connect">ربط PunchPlay</string>
+    <string name="punchplay_offline">تعذّر الوصول إلى PunchPlay. تحقق من WARP وحاول مجددًا.</string>
+    <string name="punchplay_connected">تم ربط PunchPlay</string>
+    <string name="punchplay_expired">انتهت صلاحية الرمز. أغلق هذا واضغط PunchPlay مرة أخرى للحصول على رمز جديد.</string>
+    <string name="punchplay_refused">رفض PunchPlay هذا الطلب. أغلق هذا وحاول مجددًا.</string>
+    <string name="punchplay_marked">تم وضع علامة «تمت المشاهدة» على PunchPlay</string>
+</resources>

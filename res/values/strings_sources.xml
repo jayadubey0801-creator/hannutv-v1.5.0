@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sources_title">Sources</string>
+    <string name="sources_hint">HANNUTV comes with no sites or channels of its own. Add an index, then the sources you want from it.</string>
+    <string name="sources_index_name">HANNUTV index</string>
+    <string name="sources_index_help">The sources the HANNUTV project keeps up to date</string>
+    <string name="sources_index_add">Add this index</string>
+    <string name="sources_index_added">Index added</string>
+    <string name="sources_added">Added</string>
+    <string name="sources_add">Add</string>
+    <string name="sources_remove_index_title">Remove this index?</string>
+    <string name="sources_remove_index_msg">%1$s and every source added from it are removed.</string>
+    <string name="sources_loading">Loading…</string>
+    <string name="sources_unreachable">Could not load it. Select to try again</string>
+    <string name="sources_unreachable_toast">Could not reach it, try again later</string>
+    <string name="sources_added_toast">%1$s added</string>
+    <string name="sources_newer">Needs a newer HANNUTV</string>
+    <string name="sources_title_links">Title links</string>
+    <string name="sources_type_sites">Sites</string>
+    <string name="sources_type_playlist">Channels</string>
+    <string name="sources_type_deeplinks">Title links</string>
+    <string name="sources_add_index">Add an index by link</string>
+    <string name="sources_add_index_help">A list of sources someone hosts: an index.json, or an older sources.txt</string>
+    <string name="sources_none">No sources added yet</string>
+    <string name="sources_add_chip">Add sources</string>
+    <string name="sources_settings_help">Where sites, channels and title links come from</string>
+    <string name="sources_count">%1$d added</string>
+    <string name="sources_refresh">Refresh sources</string>
+    <string name="sources_refresh_help">Downloads the latest copy of every source (also every 12 hours).</string>
+    <string name="sources_checking">Checking sources…</string>
+    <string name="sources_updated">Sources updated</string>
+    <string name="sources_current">Sources are up to date</string>
+    <string name="sources_notice_title">FMHYPlay is now HANNUTV</string>
+    <string name="sources_notice_msg">Sites and channels now come from sources you pick in Settings, Sources. Yours were added for you.</string>
+    <string name="sources_notice_open">Open Sources</string>
+</resources>

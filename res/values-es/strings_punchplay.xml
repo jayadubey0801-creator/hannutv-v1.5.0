@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="punchplay_help">Marca como vistos en PunchPlay, un tracker gratis, las películas y episodios que ves en el reproductor. Títulos abiertos desde Películas, Series o Anime.</string>
+    <string name="punchplay_disconnect_title">¿Desconectar PunchPlay?</string>
+    <string name="punchplay_disconnect_msg">HANNUTV deja de avisarle a PunchPlay lo que ves. Tu historial de PunchPlay se queda.</string>
+    <string name="punchplay_connect">Conectar PunchPlay</string>
+    <string name="punchplay_offline">No se puede conectar con PunchPlay. Revisa WARP y vuelve a intentarlo.</string>
+    <string name="punchplay_connected">PunchPlay conectado</string>
+    <string name="punchplay_expired">El código venció. Cierra esto y presiona PunchPlay otra vez para obtener uno nuevo.</string>
+    <string name="punchplay_refused">PunchPlay lo rechazó. Cierra esto y vuelve a intentarlo.</string>
+    <string name="punchplay_marked">Marcado como visto en PunchPlay</string>
+</resources>

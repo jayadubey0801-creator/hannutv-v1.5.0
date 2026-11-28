@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="punchplay_help">Menandai film dan episode yang kamu tonton di pemutar sebagai sudah ditonton di PunchPlay, pelacak gratis. Untuk judul yang dibuka dari Film, Serial TV, atau Anime.</string>
+    <string name="punchplay_disconnect_title">Putuskan PunchPlay?</string>
+    <string name="punchplay_disconnect_msg">HANNUTV berhenti memberi tahu PunchPlay apa yang kamu tonton. Riwayat PunchPlay kamu tetap ada.</string>
+    <string name="punchplay_connect">Hubungkan PunchPlay</string>
+    <string name="punchplay_offline">Tidak bisa menjangkau PunchPlay. Periksa WARP lalu coba lagi.</string>
+    <string name="punchplay_connected">PunchPlay terhubung</string>
+    <string name="punchplay_expired">Kode sudah kedaluwarsa. Tutup ini dan tekan PunchPlay lagi untuk kode baru.</string>
+    <string name="punchplay_refused">PunchPlay menolaknya. Tutup ini dan coba lagi.</string>
+    <string name="punchplay_marked">Ditandai sudah ditonton di PunchPlay</string>
+</resources>
