@@ -2,36 +2,29 @@ package me.champdev.weblock;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.view.Gravity;
-import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.google.mlkit.vision.barcode.common.Barcode;
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanner;
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
-import com.google.zxing.BarcodeFormat;
-import com.google.zxing.EncodeHintType;
-import com.google.zxing.common.BitMatrix;
-import com.google.zxing.qrcode.QRCodeWriter;
-
-import java.util.EnumMap;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 /**
- * Smart TV Link button handler (replaces top-bar / rail Notification Bell):
- * - Automatically detects Android TV vs Mobile via App.tv
- * - On Android TV: displays a crisp scannable QR Code of the TV's permanent Cloud TV Code
- * - On Mobile: shows Saved Cloud TVs + a direct "Connect TV (Scan QR)" button that opens
- *   the phone's camera directly, scans the TV QR code, and saves it permanently for Anywhere Casting!
+ * Smart TV Link button (replaces top-bar / rail Notification Bell):
+ * - Zero external compile-time dependencies (pure-Java ISO/IEC 18004 QR generator + reflection GMS scanner).
+ * - Automatically detects Android TV vs Mobile via App.tv:
+ *   * Android TV: displays a crisp scannable QR Code of the TV's permanent Cloud TV Code.
+ *   * Mobile: shows Saved Cloud TVs + "Connect TV (Scan QR)" which opens the phone camera directly
+ *     (via Google Play Services Code Scanner) and saves the scanned TV permanently.
  */
 final class TvLinkHelper {
 
@@ -41,28 +34,6 @@ final class TvLinkHelper {
             showTvQrDialog(a);
         } else {
             showMobileConnectDialog(a, onUpdated);
-        }
-    }
-
-    /** Generates a crisp black-on-white QR code Bitmap for the given payload using ZXing Core. */
-    static Bitmap makeQrBitmap(String payload, int sizePx) {
-        try {
-            Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
-            hints.put(EncodeHintType.MARGIN, 2);
-            BitMatrix matrix = new QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints);
-            int w = matrix.getWidth(), h = matrix.getHeight();
-            int[] pixels = new int[w * h];
-            for (int y = 0; y < h; y++) {
-                int off = y * w;
-                for (int x = 0; x < w; x++) {
-                    pixels[off + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
-                }
-            }
-            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            bmp.setPixels(pixels, 0, w, 0, 0, w, h);
-            return bmp;
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
@@ -76,7 +47,8 @@ final class TvLinkHelper {
             if (n != null && !n.trim().isEmpty()) tvName = n.trim();
         } catch (Throwable ignored) { }
 
-        String payload = "HANNUTV:" + code + "|" + tvName;
+        String shortName = tvName.length() > 22 ? tvName.substring(0, 22).trim() : tvName;
+        String payload = "HANNUTV:" + code + "|" + shortName;
 
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -108,6 +80,7 @@ final class TvLinkHelper {
             qrWrap.setPadding(Home.dp(a, 10), Home.dp(a, 10), Home.dp(a, 10), Home.dp(a, 10));
             qrWrap.setBackground(Home.rounded(Color.WHITE, Home.dp(a, 14)));
             ImageView qrView = new ImageView(a);
+            qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
             qrView.setImageBitmap(qr);
             qrWrap.addView(qrView, new LinearLayout.LayoutParams(qrSize, qrSize));
             box.addView(qrWrap);
@@ -186,7 +159,6 @@ final class TvLinkHelper {
         AlertDialog dlg = new AlertDialog.Builder(a).setView(box).create();
         if (dlg.getWindow() != null) dlg.getWindow().setBackgroundDrawable(Home.rounded(Home.CARD, Home.dp(a, 18)));
 
-        // List permanently saved Cloud TVs
         for (CloudCast.SavedTv tv : saved) {
             LinearLayout row = new LinearLayout(a);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -272,27 +244,56 @@ final class TvLinkHelper {
         dlg.show();
     }
 
-    /** Opens Google Play Services direct camera QR scanner (zero manifest / permission issues) & saves scanned TV permanently! */
+    /**
+     * Opens Google Play Services direct camera QR scanner (zero manifest / permission changes required)
+     * via safe reflection so it compiles with zero hard dependencies and works immediately once
+     * play-services-code-scanner is included in app/build.gradle.
+     */
     static void startCameraQrScan(Activity a, Runnable onUpdated) {
         if (a == null || a.isFinishing()) return;
         try {
-            GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
-                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                .enableAutoZoom()
-                .build();
-            GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(a, options);
-            scanner.startScan()
-                .addOnSuccessListener(barcode -> {
-                    String raw = barcode != null ? barcode.getRawValue() : null;
-                    handleScannedPayload(a, raw, onUpdated);
-                })
-                .addOnCanceledListener(() -> {
-                    // User closed camera
-                })
-                .addOnFailureListener(e -> {
-                    Toast.makeText(a, "Camera QR scanner unavailable on this device. Enter TV code manually.", Toast.LENGTH_LONG).show();
-                    CloudCast.showPairByCodeDialog(a, onUpdated);
-                });
+            Class<?> builderCls = Class.forName("com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions$Builder");
+            Class<?> optionsCls = Class.forName("com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions");
+            Class<?> scanningCls = Class.forName("com.google.mlkit.vision.codescanner.GmsBarcodeScanning");
+            Class<?> scannerCls = Class.forName("com.google.mlkit.vision.codescanner.GmsBarcodeScanner");
+            Class<?> barcodeCls = Class.forName("com.google.mlkit.vision.barcode.common.Barcode");
+            Class<?> taskCls = Class.forName("com.google.android.gms.tasks.Task");
+            Class<?> onSuccCls = Class.forName("com.google.android.gms.tasks.OnSuccessListener");
+            Class<?> onFailCls = Class.forName("com.google.android.gms.tasks.OnFailureListener");
+
+            Object builder = builderCls.getDeclaredConstructor().newInstance();
+            // 256 == Barcode.FORMAT_QR_CODE
+            builderCls.getMethod("setBarcodeFormats", int.class, int[].class).invoke(builder, 256, new int[0]);
+            try { builderCls.getMethod("enableAutoZoom").invoke(builder); } catch (Throwable ignored) { }
+            Object options = builderCls.getMethod("build").invoke(builder);
+
+            Object scanner = scanningCls.getMethod("getClient", Context.class, optionsCls).invoke(null, a, options);
+            Object task = scannerCls.getMethod("startScan").invoke(scanner);
+
+            final Method getRawValue = barcodeCls.getMethod("getRawValue");
+            Object onSuccess = Proxy.newProxyInstance(onSuccCls.getClassLoader(), new Class<?>[]{onSuccCls}, (proxy, method, args) -> {
+                if ("onSuccess".equals(method.getName()) && args != null && args.length > 0 && args[0] != null) {
+                    try {
+                        String raw = (String) getRawValue.invoke(args[0]);
+                        App.main.post(() -> handleScannedPayload(a, raw, onUpdated));
+                    } catch (Throwable ignored) { }
+                }
+                return null;
+            });
+
+            Object onFailure = Proxy.newProxyInstance(onFailCls.getClassLoader(), new Class<?>[]{onFailCls}, (proxy, method, args) -> {
+                if ("onFailure".equals(method.getName())) {
+                    App.main.post(() -> {
+                        if (a.isFinishing()) return;
+                        Toast.makeText(a, "Camera QR scanner unavailable on this device. Enter TV code manually.", Toast.LENGTH_LONG).show();
+                        CloudCast.showPairByCodeDialog(a, onUpdated);
+                    });
+                }
+                return null;
+            });
+
+            taskCls.getMethod("addOnSuccessListener", onSuccCls).invoke(task, onSuccess);
+            taskCls.getMethod("addOnFailureListener", onFailCls).invoke(task, onFailure);
         } catch (Throwable t) {
             Toast.makeText(a, "Enter your 6-character Cloud TV Code.", Toast.LENGTH_SHORT).show();
             CloudCast.showPairByCodeDialog(a, onUpdated);
@@ -323,5 +324,261 @@ final class TvLinkHelper {
             return;
         }
         CloudCast.verifyAndSaveCode(a, code, fallbackName, onUpdated);
+    }
+
+    // ==================== PURE-JAVA ISO/IEC 18004 QR CODE GENERATOR (V1-V3, EC LEVEL M, ZERO LIBS) ====================
+
+    static Bitmap makeQrBitmap(String text, int targetPx) {
+        try {
+            boolean[][] grid = encodeQr(text);
+            int n = grid.length;
+            int quiet = 2;
+            int total = n + quiet * 2;
+            int scale = Math.max(1, targetPx / total);
+            int dim = total * scale;
+            int[] pixels = new int[dim * dim];
+            java.util.Arrays.fill(pixels, Color.WHITE);
+            for (int y = 0; y < n; y++) {
+                for (int x = 0; x < n; x++) {
+                    if (!grid[y][x]) continue;
+                    int py0 = (y + quiet) * scale;
+                    int px0 = (x + quiet) * scale;
+                    for (int dy = 0; dy < scale; dy++) {
+                        int row = (py0 + dy) * dim + px0;
+                        for (int dx = 0; dx < scale; dx++) {
+                            pixels[row + dx] = Color.BLACK;
+                        }
+                    }
+                }
+            }
+            Bitmap bmp = Bitmap.createBitmap(dim, dim, Bitmap.Config.ARGB_8888);
+            bmp.setPixels(pixels, 0, dim, 0, 0, dim, dim);
+            return bmp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int gfMul(int a, int b) {
+        int res = 0;
+        for (int i = 0; i < 8; i++) {
+            if ((b & 1) != 0) res ^= a;
+            int hi = a & 0x80;
+            a = (a << 1) & 0xFF;
+            if (hi != 0) a ^= 0x1D;
+            b >>>= 1;
+        }
+        return res;
+    }
+
+    private static int[] rsCompute(int[] data, int ecLen) {
+        int[] gen = new int[]{1};
+        int root = 1;
+        for (int i = 0; i < ecLen; i++) {
+            int[] nxt = new int[gen.length + 1];
+            for (int j = 0; j < gen.length; j++) {
+                nxt[j] ^= gen[j];
+                nxt[j + 1] ^= gfMul(gen[j], root);
+            }
+            gen = nxt;
+            root = gfMul(root, 2);
+        }
+        int[] rem = new int[ecLen];
+        for (int b : data) {
+            int factor = b ^ rem[0];
+            System.arraycopy(rem, 1, rem, 0, ecLen - 1);
+            rem[ecLen - 1] = 0;
+            for (int i = 0; i < ecLen; i++) {
+                rem[i] ^= gfMul(gen[i + 1], factor);
+            }
+        }
+        return rem;
+    }
+
+    private static int formatBits(int ecBits, int mask) {
+        int data = (ecBits << 3) | mask;
+        int rem = data;
+        for (int i = 0; i < 10; i++) {
+            rem = (rem << 1) ^ (((rem >>> 9) & 1) * 0x537);
+        }
+        return ((data << 10) | rem) ^ 0x5412;
+    }
+
+    private static boolean[][] encodeQr(String text) {
+        byte[] raw = text.getBytes(StandardCharsets.UTF_8);
+        // {size, dataCap, ecLen, alignCenter} for Versions 1-M, 2-M, 3-M
+        int[][] specs = {
+            {21, 16, 10, 0},
+            {25, 28, 16, 18},
+            {29, 44, 26, 22}
+        };
+        int[] sp = specs[2];
+        for (int[] s : specs) {
+            if (raw.length <= s[1] - 2) { sp = s; break; }
+        }
+        int len = Math.min(raw.length, sp[1] - 2);
+        int size = sp[0], dataCap = sp[1], ecLen = sp[2], align = sp[3];
+
+        // Build byte-mode data codewords (mode 0100 + 8-bit length + payload + 4-bit terminator + padding)
+        int[] bits = new int[dataCap * 8];
+        int bp = 0;
+        for (int i = 3; i >= 0; i--) bits[bp++] = (4 >>> i) & 1;
+        for (int i = 7; i >= 0; i--) bits[bp++] = (len >>> i) & 1;
+        for (int k = 0; k < len; k++) {
+            int b = raw[k] & 0xFF;
+            for (int i = 7; i >= 0; i--) bits[bp++] = (b >>> i) & 1;
+        }
+        int term = Math.min(4, bits.length - bp);
+        bp += term;
+        while ((bp & 7) != 0) bp++;
+
+        int[] codewords = new int[dataCap];
+        int cwCount = bp / 8;
+        for (int i = 0; i < cwCount; i++) {
+            int v = 0;
+            for (int j = 0; j < 8; j++) v = (v << 1) | bits[i * 8 + j];
+            codewords[i] = v;
+        }
+        for (int i = cwCount, p = 0; i < dataCap; i++, p++) {
+            codewords[i] = (p & 1) == 0 ? 0xEC : 0x11;
+        }
+
+        int[] ec = rsCompute(codewords, ecLen);
+        int[] allCw = new int[dataCap + ecLen];
+        System.arraycopy(codewords, 0, allCw, 0, dataCap);
+        System.arraycopy(ec, 0, allCw, dataCap, ecLen);
+
+        boolean[][] mod = new boolean[size][size];
+        boolean[][] fn = new boolean[size][size];
+
+        drawFinder(mod, fn, size, 3, 3);
+        drawFinder(mod, fn, size, size - 4, 3);
+        drawFinder(mod, fn, size, 3, size - 4);
+
+        for (int i = 0; i < size; i++) {
+            if (!fn[6][i]) { mod[6][i] = (i & 1) == 0; fn[6][i] = true; }
+            if (!fn[i][6]) { mod[i][6] = (i & 1) == 0; fn[i][6] = true; }
+        }
+        if (align > 0) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dx = -2; dx <= 2; dx++) {
+                    int dist = Math.max(Math.abs(dx), Math.abs(dy));
+                    mod[align + dy][align + dx] = dist != 1;
+                    fn[align + dy][align + dx] = true;
+                }
+            }
+        }
+        mod[size - 8][8] = true;
+        fn[size - 8][8] = true;
+        for (int i = 0; i < 9; i++) { fn[8][i] = true; fn[i][8] = true; }
+        for (int i = 0; i < 8; i++) { fn[8][size - 1 - i] = true; fn[size - 1 - i][8] = true; }
+
+        int bitIdx = 0, totalBits = allCw.length * 8;
+        boolean up = true;
+        for (int x = size - 1; x > 0; x -= 2) {
+            if (x == 6) x--;
+            for (int step = 0; step < size; step++) {
+                int y = up ? (size - 1 - step) : step;
+                for (int dx = 0; dx >= -1; dx--) {
+                    int xx = x + dx;
+                    if (!fn[y][xx]) {
+                        boolean b = false;
+                        if (bitIdx < totalBits) {
+                            b = ((allCw[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1) != 0;
+                            bitIdx++;
+                        }
+                        mod[y][xx] = b;
+                    }
+                }
+            }
+            up = !up;
+        }
+
+        boolean[][] best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (int mask = 0; mask < 8; mask++) {
+            boolean[][] cand = applyMask(mod, fn, size, mask);
+            int score = penalty(cand, size);
+            if (score < bestScore) { bestScore = score; best = cand; }
+        }
+        return best;
+    }
+
+    private static void drawFinder(boolean[][] mod, boolean[][] fn, int size, int cx, int cy) {
+        for (int dy = -4; dy <= 4; dy++) {
+            for (int dx = -4; dx <= 4; dx++) {
+                int x = cx + dx, y = cy + dy;
+                if (x >= 0 && x < size && y >= 0 && y < size) {
+                    int dist = Math.max(Math.abs(dx), Math.abs(dy));
+                    mod[y][x] = dist != 2 && dist != 4;
+                    fn[y][x] = true;
+                }
+            }
+        }
+    }
+
+    private static boolean[][] applyMask(boolean[][] mod, boolean[][] fn, int size, int mask) {
+        boolean[][] out = new boolean[size][size];
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                boolean v = mod[y][x];
+                if (!fn[y][x]) {
+                    boolean inv;
+                    switch (mask) {
+                        case 0: inv = ((y + x) & 1) == 0; break;
+                        case 1: inv = (y & 1) == 0; break;
+                        case 2: inv = (x % 3) == 0; break;
+                        case 3: inv = ((y + x) % 3) == 0; break;
+                        case 4: inv = (((y / 2) + (x / 3)) & 1) == 0; break;
+                        case 5: inv = ((y * x) % 2) + ((y * x) % 3) == 0; break;
+                        case 6: inv = ((((y * x) % 2) + ((y * x) % 3)) & 1) == 0; break;
+                        default: inv = ((((y + x) % 2) + ((y * x) % 3)) & 1) == 0; break;
+                    }
+                    if (inv) v = !v;
+                }
+                out[y][x] = v;
+            }
+        }
+        int fb = formatBits(0, mask);   // EC Level M = 0
+        for (int i = 0; i < 6; i++) out[i][8] = ((fb >>> i) & 1) != 0;
+        out[7][8] = ((fb >>> 6) & 1) != 0;
+        out[8][8] = ((fb >>> 7) & 1) != 0;
+        out[8][7] = ((fb >>> 8) & 1) != 0;
+        for (int i = 9; i < 15; i++) out[8][14 - i] = ((fb >>> i) & 1) != 0;
+        for (int i = 0; i < 8; i++) out[8][size - 1 - i] = ((fb >>> i) & 1) != 0;
+        for (int i = 8; i < 15; i++) out[size - 15 + i][8] = ((fb >>> i) & 1) != 0;
+        out[size - 8][8] = true;
+        return out;
+    }
+
+    private static int penalty(boolean[][] g, int size) {
+        int score = 0, dark = 0;
+        for (int y = 0; y < size; y++) {
+            int run = 1;
+            for (int x = 0; x < size; x++) {
+                if (g[y][x]) dark++;
+                if (x > 0) {
+                    if (g[y][x] == g[y][x - 1]) run++;
+                    else { if (run >= 5) score += run - 2; run = 1; }
+                }
+            }
+            if (run >= 5) score += run - 2;
+        }
+        for (int x = 0; x < size; x++) {
+            int run = 1;
+            for (int y = 1; y < size; y++) {
+                if (g[y][x] == g[y - 1][x]) run++;
+                else { if (run >= 5) score += run - 2; run = 1; }
+            }
+            if (run >= 5) score += run - 2;
+        }
+        for (int y = 0; y < size - 1; y++) {
+            for (int x = 0; x < size - 1; x++) {
+                boolean c = g[y][x];
+                if (c == g[y][x + 1] && c == g[y + 1][x] && c == g[y + 1][x + 1]) score += 3;
+            }
+        }
+        score += Math.abs(dark * 20 / (size * size) - 10) * 10;
+        return score;
     }
 }
