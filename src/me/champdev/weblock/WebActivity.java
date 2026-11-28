@@ -1210,7 +1210,7 @@ public class WebActivity extends Activity {
         capture.run();
         super.onPause();
         web.onPause();
-        web.pauseTimers();       // a page that isn't on screen must not keep running its scripts and ads
+        // Do NOT call web.pauseTimers(): it freezes JS globally across Adsterra & Unity Ads WebViews!
         CookieManager.getInstance().flush();
     }
 
@@ -1240,7 +1240,8 @@ public class WebActivity extends Activity {
     // Detach first, drop every callback that points back here, then destroy.
     @Override protected void onDestroy() {
         if (active == this) active = null;
-        Warp.route(true);
+        web.resumeTimers();
+        Warp.route(false);
         App.main.removeCallbacks(capture);
         App.main.removeCallbacks(openingGiveUp);
         if (fileCb != null) { fileCb.onReceiveValue(null); fileCb = null; }

@@ -8,18 +8,22 @@ import android.os.Build;
 
 import java.net.InetAddress;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
-/** Detects Private DNS / Ad-blocking DNS so streaming servers and ads cannot be bypassed with adblock DNS. */
+/** Fast Private DNS / AdBlocker detector on its own thread pool (never blocked by App.io). */
 final class DnsGuard {
+    private static final ExecutorService pool = Executors.newCachedThreadPool();
+
     private static final String[] ADBLOCK_DNS_KEYWORDS = {
         "adguard", "nextdns", "controld", "mullvad", "rethink", "quad9", "pihole",
         "pi-hole", "dns0", "blokada", "adblock", "cleanbrowsing", "ahadns",
         "libredns", "dnsforge", "tiarap", "adfree", "block"
-    };
-
-    private static final String[] NORMAL_HOSTS = {
-        "google.com", "cloudflare.com"
     };
 
     private static final String[] AD_HOSTS = {
@@ -29,6 +33,7 @@ final class DnsGuard {
         "googleads.g.doubleclick.net"
     };
 
+    /** Instant (<1 ms) check for known adblock Private DNS hostnames. Safe on main thread. */
     static boolean hasKnownPrivateDns(Context ctx) {
         if (Build.VERSION.SDK_INT < 28 || ctx == null) return false;
         try {
@@ -63,45 +68,58 @@ final class DnsGuard {
         return false;
     }
 
-    /** Blocking check — call off the main thread. */
+    /** Fast parallel DNS probe with hard 2.5s cap. */
     static boolean isBlockedNow(Context ctx) {
         if (hasKnownPrivateDns(ctx)) return true;
-        boolean internetOk = false;
-        for (String h : NORMAL_HOSTS) {
-            try {
-                InetAddress[] addrs = InetAddress.getAllByName(h);
-                if (addrs != null && addrs.length > 0) { internetOk = true; break; }
-            } catch (Exception ignored) { }
-        }
-        if (!internetOk) return false;   // user is offline, not using an adblock DNS
 
-        int blockedCount = 0;
-        for (String host : AD_HOSTS) {
+        AtomicBoolean internetOk = new AtomicBoolean(false);
+        AtomicInteger blockedCount = new AtomicInteger(0);
+        CountDownLatch latch = new CountDownLatch(1 + AD_HOSTS.length);
+
+        pool.execute(() -> {
             try {
-                InetAddress[] addrs = InetAddress.getAllByName(host);
-                boolean sinkholed = (addrs == null || addrs.length == 0);
-                if (!sinkholed) {
-                    for (InetAddress a : addrs) {
-                        String ip = a.getHostAddress();
-                        if (a.isLoopbackAddress() || "0.0.0.0".equals(ip) || "::".equals(ip) || "::1".equals(ip)) {
-                            sinkholed = true;
-                            break;
+                InetAddress[] a = InetAddress.getAllByName("google.com");
+                if (a != null && a.length > 0) internetOk.set(true);
+            } catch (Exception ignored) { }
+            finally { latch.countDown(); }
+        });
+
+        for (String host : AD_HOSTS) {
+            pool.execute(() -> {
+                try {
+                    InetAddress[] addrs = InetAddress.getAllByName(host);
+                    boolean sinkholed = (addrs == null || addrs.length == 0);
+                    if (!sinkholed) {
+                        for (InetAddress a : addrs) {
+                            String ip = a.getHostAddress();
+                            if (a.isLoopbackAddress() || "0.0.0.0".equals(ip) || "::".equals(ip) || "::1".equals(ip)) {
+                                sinkholed = true;
+                                break;
+                            }
                         }
                     }
+                    if (sinkholed) blockedCount.incrementAndGet();
+                } catch (Exception e) {
+                    blockedCount.incrementAndGet();
+                } finally {
+                    latch.countDown();
                 }
-                if (sinkholed) blockedCount++;
-            } catch (Exception e) {
-                blockedCount++;   // NXDOMAIN while normal internet works -> DNS blocker
-            }
+            });
         }
-        if (hasAnyCustomPrivateDns(ctx) && blockedCount >= 1) return true;
-        return blockedCount >= 2;
+
+        try { latch.await(2500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+        if (!internetOk.get()) return false;   // offline, not adblock DNS
+        if (hasAnyCustomPrivateDns(ctx) && blockedCount.get() >= 1) return true;
+        return blockedCount.get() >= 2;
     }
 
-    /** Runs DNS check on background thread and delivers result on the main thread. */
     static void check(Context ctx, Consumer<Boolean> onResult) {
+        if (hasKnownPrivateDns(ctx)) {
+            App.main.post(() -> onResult.accept(true));
+            return;
+        }
         Context appCtx = ctx.getApplicationContext();
-        App.io.execute(() -> {
+        pool.execute(() -> {
             boolean blocked = isBlockedNow(appCtx);
             App.main.post(() -> onResult.accept(blocked));
         });

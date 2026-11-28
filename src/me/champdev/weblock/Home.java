@@ -174,6 +174,7 @@ public class Home extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (WebActivity.active == null) Warp.whenSettled(() -> { if (WebActivity.active == null) Warp.route(false); });
         if (getClass() == Home.class) HannuNotifs.importTray(this);
         boolean back = App.tv && (focusKey != null || focusPath != null) && savedTab == tab;   // coming back from a video or a page
         skipFocus = back;
