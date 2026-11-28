@@ -47,7 +47,6 @@ import java.util.List;
 public class AdActivity extends Activity {
     private static final String TAG = "HannuAds";
     private static final int AD_DURATION_SEC = 15;
-    private static final long TV_NO_AD_SKIP_MS = 10000L;
     private static final long PRELOAD_MAX_AGE_MS = 180000L;
 
     // <-- Paste your Active Smartlink_1 and Smartlink_2 URLs here (from Adsterra COPY LINK) -->
@@ -68,6 +67,8 @@ public class AdActivity extends Activity {
     private static int preloadTryIdx;
 
     private static List<String> validSmartlinks() {
+        List<String> remote = HannuConfig.smartlinks();
+        if (!remote.isEmpty()) return remote;
         List<String> out = new ArrayList<>();
         for (String u : SMARTLINKS) {
             if (u != null && u.trim().startsWith("http")) out.add(u.trim());
@@ -81,7 +82,8 @@ public class AdActivity extends Activity {
 
     public static void preload(Context ctx) {
         if (ctx == null || App.app == null) return;
-        AdWebHelper.prewarmDns(SMARTLINKS);
+        List<String> wl = validSmartlinks();
+        AdWebHelper.prewarmDns(wl.toArray(new String[0]));
         // CRITICAL: Never reparent an offscreen MutableContextWrapper WebView on Android TV
         // (Mali/Amlogic TV GPUs paint reparented Application-context WebViews solid black!)
         if (App.tv) return;
@@ -195,6 +197,10 @@ public class AdActivity extends Activity {
 
     public static void launch(Activity from, Intent nextIntent) {
         if (from == null || nextIntent == null) return;
+        if (!HannuConfig.adsEnabled()) {
+            try { from.startActivity(nextIntent); } catch (Throwable ignored) { }
+            return;
+        }
         try {
             Intent i = new Intent(from, AdActivity.class);
             i.putExtra("next", nextIntent);
@@ -216,7 +222,7 @@ public class AdActivity extends Activity {
 
     private final List<String> activeLinks = new ArrayList<>();
     private int currentTry = 0;
-    private int timeLeft = AD_DURATION_SEC;
+    private int timeLeft = HannuConfig.adDurationSec();
     private boolean canSkip, countdownStarted, adLoaded, navigated, adblockDetected, adStarted, adFailed;
     private boolean tickerPaused, usingPreloaded, preloadedWasReady;
 
@@ -252,7 +258,7 @@ public class AdActivity extends Activity {
                         unlockSkipButton();
                     }
                 };
-                ui.postDelayed(tvFailsafeSkip, TV_NO_AD_SKIP_MS);
+                ui.postDelayed(tvFailsafeSkip, HannuConfig.tvNoAdSkipMs());
             }
 
             AdWebHelper.runDirectFast(this::startAdOnce);
@@ -630,7 +636,7 @@ public class AdActivity extends Activity {
         usingPreloaded = false;
         preloadedWasReady = false;
         currentTry = 0;
-        timeLeft = AD_DURATION_SEC;
+        timeLeft = HannuConfig.adDurationSec();
         failBtns.setVisibility(View.GONE);
         sponsorBox.removeAllViews();
         sponsorBox.setVisibility(View.GONE);
@@ -725,7 +731,7 @@ public class AdActivity extends Activity {
     private void startCountdown() {
         if (countdownStarted || adblockDetected || isFinishing()) return;
         countdownStarted = true;
-        timeLeft = AD_DURATION_SEC;
+        timeLeft = HannuConfig.adDurationSec();
         ui.removeCallbacks(tick);
         ui.post(tick);
     }
@@ -788,7 +794,7 @@ public class AdActivity extends Activity {
                             unlockSkipButton();
                         }
                     };
-                    ui.postDelayed(tvFailsafeSkip, TV_NO_AD_SKIP_MS);
+                    ui.postDelayed(tvFailsafeSkip, HannuConfig.tvNoAdSkipMs());
                 }
                 restartAdFlow();
             }

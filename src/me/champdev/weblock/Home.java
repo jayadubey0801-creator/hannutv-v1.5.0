@@ -151,6 +151,8 @@ public class Home extends Activity {
         if (getClass() == Home.class) {
             hannuStart(state);
             Update.checkAndShow(this);
+            HannuConfig.fetchAsync(() -> HannuConfig.checkMaintenance(this));
+            HannuBroadcast.checkAndShow(this);
         }
     }
 
@@ -175,7 +177,12 @@ public class Home extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (WebActivity.active == null) AdWebHelper.runDirectFast(() -> AdActivity.preload(this));
-        if (getClass() == Home.class) HannuNotifs.importTray(this);
+        if (getClass() == Home.class) {
+            HannuNotifs.importTray(this);
+            HannuBroadcast.checkAndShow(this);
+            HannuConfig.fetchAsync(() -> HannuConfig.checkMaintenance(this));
+            updateTvLinkIcon();
+        }
         boolean back = App.tv && (focusKey != null || focusPath != null) && savedTab == tab;   // coming back from a video or a page
         skipFocus = back;
         if (back) {   // the page holds the focus (unseen) while it is redrawn, so it never flashes on the rail's first button
@@ -370,6 +377,8 @@ public class Home extends Activity {
         if (refreshing) return;
         Catalog.expire();
         HannuDashboard.invalidate();
+        HannuConfig.invalidate();
+        HannuBroadcast.invalidate();
         final int t = tab;
         if (t != 3 && t != 5) {   // poster rows show their placeholders while they load: that is the sign
             build();
@@ -485,7 +494,11 @@ public class Home extends Activity {
         // The viewer's own country first (its languages' most popular titles), then the world's
         String region = App.region();
         loadHero();
-        hannuSupportCard();
+        LinearLayout annSlot = new LinearLayout(this);
+        annSlot.setOrientation(LinearLayout.VERTICAL);
+        annSlot.setVisibility(View.GONE);
+        col.addView(annSlot);
+        HannuBroadcast.renderAnnouncement(this, annSlot);
         LinearLayout dashSlot = new LinearLayout(this);
         dashSlot.setOrientation(LinearLayout.VERTICAL);
         dashSlot.setClipChildren(false);
@@ -842,7 +855,7 @@ public class Home extends Activity {
     static final Map<Integer, String> genres = new HashMap<>();
     static String focusGenre;
     LinearLayout tabBar;
-    ImageView gear;
+    ImageView gear, tvLinkBtn;
     int built, fallbackServerSeq;
     boolean skipFocus;
 
@@ -920,10 +933,10 @@ public class Home extends Activity {
         warpChip.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         r.addView(warpChip);
         updateChips();
-        ImageView tvBell = iconButton(R.drawable.ic_hannu_bell, "Notifications", v -> hannuNotifications());
-        tvBell.setColorFilter(HannuNotifs.unread(this) > 0 ? ACCENT : TEXT);
-        ((LinearLayout.LayoutParams) tvBell.getLayoutParams()).setMargins(0, dp(6), 0, 0);
-        r.addView(tvBell);
+        tvLinkBtn = iconButton(R.drawable.ic_tv, "Link TV", v -> TvLinkHelper.open(this, this::updateTvLinkIcon));
+        updateTvLinkIcon();
+        ((LinearLayout.LayoutParams) tvLinkBtn.getLayoutParams()).setMargins(0, dp(6), 0, 0);
+        r.addView(tvLinkBtn);
         gear = iconButton(R.drawable.ic_settings, App.t(R.string.home_tab_settings), v -> selectTab(SETTINGS));
         ((LinearLayout.LayoutParams) gear.getLayoutParams()).setMargins(0, dp(6), 0, 0);
         r.addView(gear);
@@ -934,6 +947,12 @@ public class Home extends Activity {
         fit.addView(r);
         railView = fit;
         return fit;
+    }
+
+    void updateTvLinkIcon() {
+        if (tvLinkBtn == null) return;
+        boolean linked = App.tv || CloudCast.hasSavedTv();
+        tvLinkBtn.setColorFilter(linked ? GREEN : TEXT);
     }
 
     /** On at once; off only after a yes (one stray press on the shield would show sites the real address). */
@@ -1089,9 +1108,9 @@ public class Home extends Activity {
         warpChip = chip(v -> toggleWarp());
         bar.addView(warpChip);
         updateChips();
-        ImageView bell = iconButton(R.drawable.ic_hannu_bell, "Notifications", v -> hannuNotifications());
-        bell.setColorFilter(HannuNotifs.unread(this) > 0 ? ACCENT : TEXT);
-        bar.addView(bell);
+        tvLinkBtn = iconButton(R.drawable.ic_tv, "Link TV", v -> TvLinkHelper.open(this, this::updateTvLinkIcon));
+        updateTvLinkIcon();
+        bar.addView(tvLinkBtn);
         gear = iconButton(R.drawable.ic_settings, App.t(R.string.home_tab_settings), v -> selectTab(SETTINGS));
         ((LinearLayout.LayoutParams) gear.getLayoutParams()).setMargins(0, 0, dp(6), 0);
         bar.addView(gear);
@@ -1558,7 +1577,17 @@ public class Home extends Activity {
         focusable(t, dp(14));
         t.setTag("c" + c.url);
         if (firstCard == null) firstCard = t;
-        t.setOnClickListener(v -> Iptv.play(this, c));
+        t.setOnClickListener(v -> {
+            if (HannuConfig.iptvTabAds() && c.url != null && c.url.startsWith("http")) {
+                boolean isDash = c.url.toLowerCase(java.util.Locale.ROOT).contains(".mpd");
+                Intent play = PlayerActivity.open(this, c.url, isDash, new HashMap<>(), new ArrayList<>(), c.name)
+                    .putExtra("mime", "")
+                    .putExtra("channel", c.url);
+                AdActivity.launch(this, play);
+            } else {
+                Iptv.play(this, c);
+            }
+        });
         // Hold OK (or press Menu): take it off this row, or star it
         t.setOnLongClickListener(v -> {
             List<String> items = new ArrayList<>();
@@ -2061,6 +2090,7 @@ public class Home extends Activity {
         folderValue.setText(Downloads.folderPath());
         folderValue.setTextColor(TEXT);
 
+        hannuSupportCard();
         hannuCard();
         secOpen = true;
         updateChips();
@@ -2096,7 +2126,7 @@ public class Home extends Activity {
         tg.addView(tgIc, til);
         tg.addView(text("Telegram", sp(14, 13), Color.WHITE, true));
         focusable(tg, dp(10));
-        tg.setOnClickListener(v -> openLink("https://t.me/HANNUTV"));
+        tg.setOnClickListener(v -> openLink(HannuConfig.telegramUrl()));
         LinearLayout.LayoutParams tgl = new LinearLayout.LayoutParams(0, -2, 1);
         tgl.rightMargin = dp(8);
         row.addView(tg, tgl);
@@ -2114,7 +2144,7 @@ public class Home extends Activity {
         webBtn.addView(webIc, wil);
         webBtn.addView(text("Website", sp(14, 13), Color.WHITE, true));
         focusable(webBtn, dp(10));
-        webBtn.setOnClickListener(v -> openLink("https://hannutv.blogspot.com/"));
+        webBtn.setOnClickListener(v -> openLink(HannuConfig.websiteUrl()));
         row.addView(webBtn, new LinearLayout.LayoutParams(0, -2, 1));
 
         card.addView(row);
@@ -2185,7 +2215,8 @@ public class Home extends Activity {
 
     /** The bell: everything sent in the last 24 hours, newest first. After 24 hours a notification is gone from here. */
     void hannuNotifications() {
-        List<HannuNotifs.Item> list = HannuNotifs.recent(this);
+        List<HannuNotifs.Item> fcmList = HannuNotifs.recent(this);
+        List<HannuBroadcast.Msg> bcList = HannuBroadcast.recent();
         HannuNotifs.markSeen(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2196,12 +2227,35 @@ public class Home extends Activity {
         box.addView(sub);
         LinearLayout items = new LinearLayout(this);
         items.setOrientation(LinearLayout.VERTICAL);
-        if (list.isEmpty()) {
-            TextView none = text("Nothing new in the last 24 hours.", sp(14, 13), MUTED, false);
+        if (fcmList.isEmpty() && bcList.isEmpty()) {
+            TextView none = text("Nothing new right now.", sp(14, 13), MUTED, false);
             none.setPadding(0, dp(10), 0, dp(16));
             items.addView(none);
         }
-        for (HannuNotifs.Item n : list) {
+        for (HannuBroadcast.Msg m : bcList) {
+            LinearLayout one = new LinearLayout(this);
+            one.setOrientation(LinearLayout.VERTICAL);
+            one.setPadding(0, dp(10), 0, dp(10));
+            one.addView(text(m.title.isEmpty() ? "HANNUTV Alert" : m.title, sp(15, 14), TEXT, true));
+            if (!m.body.isEmpty()) {
+                TextView b = text(m.body, sp(13, 13), MUTED, false);
+                b.setPadding(0, dp(3), 0, 0);
+                one.addView(b);
+            }
+            if (m.time > 0) {
+                TextView when = text(DateUtils.getRelativeTimeSpanString(m.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString(), sp(11, 11), MUTED, false);
+                when.setPadding(0, dp(4), 0, 0);
+                one.addView(when);
+            }
+            if (!m.url.isEmpty() && m.url.startsWith("http")) {
+                one.setOnClickListener(v -> openLink(m.url));
+            }
+            items.addView(one);
+            View line = new View(this);
+            line.setBackgroundColor(0x14FFFFFF);
+            items.addView(line, new LinearLayout.LayoutParams(-1, 1));
+        }
+        for (HannuNotifs.Item n : fcmList) {
             LinearLayout one = new LinearLayout(this);
             one.setOrientation(LinearLayout.VERTICAL);
             one.setPadding(0, dp(10), 0, dp(10));

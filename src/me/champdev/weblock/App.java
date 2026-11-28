@@ -54,6 +54,7 @@ public class App extends Application {
         prefs = getSharedPreferences("fmhyplay", MODE_PRIVATE);
 
         try { FirebaseApp.initializeApp(this); } catch (Exception ignored) { }
+        HannuConfig.fetchAsync(null);
         AdActivity.init(this);
 
         try {
@@ -87,6 +88,7 @@ public class App extends Application {
         io.execute(AdBlock::load);
 
         if (android.os.Build.VERSION.SDK_INT < 28 || getPackageName().equals(getProcessName())) {
+            HannuTelemetry.start(this);
             if (tv) {
                 Cast.start(this);
                 CloudCast.startTv(this);

@@ -396,7 +396,8 @@ public class TitleActivity extends Home {
         android.content.Intent next = withTitle(titleIntent(s))
             .putExtra("season", e == null ? 0 : e.season)
             .putExtra("episode", e == null ? 0 : e.number);
-        if (!adShownThisTitle) {
+        boolean adsOn = getIntent().getBooleanExtra("adsEnabled", true) && HannuConfig.adsEnabled();
+        if (adsOn && !adShownThisTitle) {
             adShownThisTitle = true;
             AdActivity.launch(this, next);
         } else {

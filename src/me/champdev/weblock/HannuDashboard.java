@@ -65,9 +65,16 @@ final class HannuDashboard {
         String url = "";         // direct stream (.m3u8/.mp4) for iptv, or webpage URL for web
         String badge = "";       // optional pill e.g. "NEW", "LIVE", "4K", "SERIAL"
         boolean anime;
+        boolean ads = true;      // per-item Ads ON/OFF controlled from Admin Panel
 
         boolean isIptv() {
             return "iptv".equals(type) || "live".equals(type) || "stream".equals(type);
+        }
+
+        boolean isDirectVideo() {
+            if ("gdrive".equals(type) || "drive".equals(type) || "direct".equals(type) || "video".equals(type)) return true;
+            if (!url.isEmpty() && url.startsWith("http") && !isWeb() && !isIptv()) return true;
+            return false;
         }
 
         boolean isWeb() {
@@ -237,21 +244,53 @@ final class HannuDashboard {
         return card;
     }
 
+    private static void launchMaybeWithAd(Home home, Intent next, boolean wantAds) {
+        if (wantAds && HannuConfig.adsEnabled()) {
+            AdActivity.launch(home, next);
+        } else {
+            home.startActivity(next);
+        }
+    }
+
+    /** Converts Google Drive share links into direct playable stream URLs. */
+    private static String resolvePlayableUrl(String rawUrl) {
+        if (rawUrl == null) return "";
+        String u = rawUrl.trim();
+        if (u.contains("drive.google.com") || u.contains("docs.google.com")) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("/d/([a-zA-Z0-9_-]{15,})|[?&]id=([a-zA-Z0-9_-]{15,})").matcher(u);
+            if (m.find()) {
+                String fid = m.group(1) != null ? m.group(1) : m.group(2);
+                return "https://drive.usercontent.google.com/download?id=" + fid + "&export=download&confirm=t";
+            }
+        }
+        return u;
+    }
+
     private static void openItem(Home home, Item item) {
         if (item.isIptv()) {
-            // 1. Direct stream URL provided in Firebase -> play via AdActivity -> PlayerActivity
+            String streamUrl = "";
+            String title = item.name.isEmpty() ? "HANNUTV Live" : item.name;
+            Iptv.Channel match = null;
+
             if (!item.url.isEmpty() && item.url.startsWith("http")) {
-                boolean isDash = item.url.toLowerCase(Locale.ROOT).contains(".mpd");
-                Intent play = PlayerActivity.open(home, item.url, isDash, new HashMap<>(), new ArrayList<>(),
-                        item.name.isEmpty() ? "HANNUTV Live" : item.name)
+                streamUrl = item.url.trim();
+            } else {
+                match = !item.url.isEmpty() ? findIptvChannel(item.url) : null;
+                if (match == null) match = findIptvChannel(item.name);
+                if (match != null && match.url != null) {
+                    if (item.name.isEmpty() && match.name != null) title = match.name;
+                    streamUrl = match.url.trim();
+                }
+            }
+
+            if (streamUrl.startsWith("http")) {
+                boolean isDash = streamUrl.toLowerCase(Locale.ROOT).contains(".mpd");
+                Intent play = PlayerActivity.open(home, streamUrl, isDash, new HashMap<>(), new ArrayList<>(), title)
                     .putExtra("mime", "")
-                    .putExtra("channel", item.url);
-                AdActivity.launch(home, play);
+                    .putExtra("channel", streamUrl);
+                launchMaybeWithAd(home, play, item.ads);
                 return;
             }
-            // 2. Channel name in url field (e.g. "Colors MENA HD (720p)") OR item.name -> auto-match from IPTV playlist!
-            Iptv.Channel match = !item.url.isEmpty() ? findIptvChannel(item.url) : null;
-            if (match == null) match = findIptvChannel(item.name);
             if (match != null) {
                 Iptv.play(home, match);
             } else {
@@ -260,12 +299,24 @@ final class HannuDashboard {
             return;
         }
 
-        if (item.isWeb() && !item.url.isEmpty()) {
-            AdActivity.launch(home, WebActivity.open(home, "HANNUTV", item.url, item.url).putExtra("name", item.name));
+        // Direct Video / Google Drive Movie -> plays in native HANNUTV Player with per-item Ads ON/OFF!
+        if (item.isDirectVideo() && !item.url.isEmpty()) {
+            String playUrl = resolvePlayableUrl(item.url);
+            boolean isDash = playUrl.toLowerCase(Locale.ROOT).contains(".mpd");
+            Intent play = PlayerActivity.open(home, playUrl, isDash, new HashMap<>(), new ArrayList<>(),
+                    item.name.isEmpty() ? "HANNUTV" : item.name)
+                .putExtra("mime", "");
+            launchMaybeWithAd(home, play, item.ads);
             return;
         }
 
-        // Movie / Series / Serial / Anime -> open TitleActivity with all servers & episodes
+        if (item.isWeb() && !item.url.isEmpty()) {
+            Intent web = WebActivity.open(home, "HANNUTV", item.url, item.url).putExtra("name", item.name);
+            launchMaybeWithAd(home, web, item.ads);
+            return;
+        }
+
+        // Movie / Series / Serial / Anime -> open TitleActivity with per-item adsEnabled flag
         if (!item.id.isEmpty()) {
             openAsTitle(home, item);
             return;
@@ -290,15 +341,16 @@ final class HannuDashboard {
     }
 
     private static void openAsTitle(Home home, Item item) {
-        Catalog.Title t = new Catalog.Title();
-        t.id = item.id;
-        t.type = item.catalogType();
-        t.name = item.name;
-        t.year = item.year;
-        t.poster = item.poster;
-        t.anime = item.anime;
-        t.tmdb = item.tmdb;
-        home.openTitle(t);
+        Intent in = new Intent(home, TitleActivity.class)
+            .putExtra("id", item.id)
+            .putExtra("type", item.catalogType())
+            .putExtra("name", item.name)
+            .putExtra("year", item.year)
+            .putExtra("poster", item.poster)
+            .putExtra("anime", item.anime)
+            .putExtra("tmdb", item.tmdb)
+            .putExtra("adsEnabled", item.ads);
+        home.startActivity(in);
     }
 
     private static Iptv.Channel findIptvChannel(String name) {
@@ -392,6 +444,7 @@ final class HannuDashboard {
         it.url = o.optString("url", o.optString("stream", "")).trim();
         it.badge = o.optString("badge", "").trim();
         it.anime = o.optBoolean("anime", "anime".equals(it.type));
+        it.ads = o.optBoolean("ads", true);
         if (it.name.isEmpty() && it.id.isEmpty()) return null;
         return it;
     }
@@ -412,7 +465,7 @@ final class HannuDashboard {
             }
             return;
         }
-        if (it.isWeb()) return;
+        if (it.isWeb() || (it.isDirectVideo() && !it.poster.isEmpty())) return;
 
         // Already has IMDb ID and Poster -> nothing to look up
         if (!it.id.isEmpty() && !it.poster.isEmpty() && !it.name.isEmpty()) return;
@@ -475,7 +528,8 @@ final class HannuDashboard {
                 .put("rating", it.rating)
                 .put("url", it.url)
                 .put("badge", it.badge)
-                .put("anime", it.anime));
+                .put("anime", it.anime)
+                .put("ads", it.ads));
         }
         return a;
     }

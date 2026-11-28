@@ -66,6 +66,12 @@ final class AdsterraBanner {
     }
 
     static View create(Context ctx, Runnable onAdLoaded) {
+        if (!HannuConfig.bannersEnabled()) {
+            View empty = new View(ctx);
+            empty.setVisibility(View.GONE);
+            empty.setLayoutParams(new LinearLayout.LayoutParams(0, 0));
+            return empty;
+        }
         LinearLayout wrap = new LinearLayout(ctx);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setGravity(Gravity.CENTER_HORIZONTAL);

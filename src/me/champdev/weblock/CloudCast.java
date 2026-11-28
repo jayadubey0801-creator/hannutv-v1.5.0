@@ -216,6 +216,40 @@ final class CloudCast {
         t.start();
     }
 
+    /** Immediately pushes TV info to Firebase (called when TV opens its QR Code dialog). */
+    static void forceRegisterTvNow(Context ctx) {
+        if (!App.tv || ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        net.execute(() -> registerTvPresence(appCtx, tvId(), System.currentTimeMillis()));
+    }
+
+    /** Verifies a scanned/entered Cloud TV Code against Firebase and saves it permanently on the phone. */
+    static void verifyAndSaveCode(Activity a, String rawCode, String fallbackName, Runnable onSaved) {
+        if (a == null || a.isFinishing()) return;
+        String code = rawCode == null ? "" : rawCode.trim().toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
+        if (code.length() < 4) {
+            Toast.makeText(a, "Please enter a valid TV Code", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(a, "Linking TV " + code + "...", Toast.LENGTH_SHORT).show();
+        net.execute(() -> {
+            String raw = httpGet("/tvs/" + code + "/info.json");
+            String name = null;
+            if (raw != null && raw.trim().startsWith("{")) {
+                try { name = new JSONObject(raw).optString("name", fallbackName); } catch (Throwable ignored) { }
+            }
+            // Save permanently even if TV was briefly offline, preferring live Firebase TV name when available
+            final String finalName = (name != null && !name.trim().isEmpty()) ? name.trim()
+                : (fallbackName != null && !fallbackName.trim().isEmpty() ? fallbackName.trim() : "HANNUTV");
+            saveTv(code, finalName, "");
+            main.post(() -> {
+                if (a.isFinishing()) return;
+                Toast.makeText(a, "Connected & Saved " + finalName + " (" + code + ") permanently!", Toast.LENGTH_LONG).show();
+                if (onSaved != null) onSaved.run();
+            });
+        });
+    }
+
     private static void registerTvPresence(Context ctx, String id, long now) {
         try {
             String name = "HANNUTV";
