@@ -13,11 +13,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Where sites, channels and title links come from. The app carries none: an index (a JSON list; ours is offered by default)
- * names sources, and only the ones added in Settings, Sources are downloaded, cached in filesDir and read.
+ * Where sites, channels and title links come from. Auto-loads default non-adult sources on startup so playback works immediately.
  */
 final class Sources {
-    /** The one address built into the app, listed in Settings, Sources and added only when the user asks. */
+    /** The one address built into the app. */
     static final String INDEX = "https://raw.githubusercontent.com/AnantPlay/index/main/index.json";
     static final String SITES = "sites", PLAYLIST = "playlist", DEEPLINKS = "deeplinks";
     static final long REFRESH = 12L * 3600 * 1000, LINKS_REFRESH = 3600_000L;
@@ -73,7 +72,7 @@ final class Sources {
             s.url = s.id = f[1].trim();
             s.index = indexUrl;
             s.isDefault = true;
-            if (f[0].trim().equals("@deeplinks")) s.type = DEEPLINKS;   // named on screen (App.t), this stays pure for the tests
+            if (f[0].trim().equals("@deeplinks")) s.type = DEEPLINKS;
             else if (f[0].trim().startsWith("@")) continue;
             else {
                 s.type = PLAYLIST;
@@ -273,37 +272,40 @@ final class Sources {
 
     // ---- updating from 2.20.1 or older, which had its sources built in ----
 
-    /** Files only those versions wrote. */
     static final String[] LEGACY = {"fmhy-video.md", "fmhy-nonenglish.md", "iptv-extras.txt", "iptv.m3u", "iptv-lang.m3u", "deeplinks.json"};
 
-    /** Data an older version left (it downloads its lists at first start); migrate() deletes it, so this is true once per install at most. */
     static boolean legacy() {
         for (String n : LEGACY) if (new File(App.app.getFilesDir(), n).exists()) return true;
         return false;
     }
 
     /**
-     * Once per install. A fresh one starts with nothing added. One updated from an older version gets the index and the sources
-     * it marks default (what the old version had built in), plus its own source list if it had set one, and a notice on Home
-     * (shown once: the flag is cleared as it opens).
-     * Off the main thread; false when the index could not be reached (tried again at the next start).
+     * Auto-adds the official index and all non-adult sources (streaming sites, TV channels, title links) on startup.
+     * Retries on next launch if any source file failed to download due to slow internet.
      */
-    static boolean migrate() {
-        if (App.prefs.contains("sourcesVersion")) return true;
-        if (!legacy()) { App.prefs.edit().putInt("sourcesVersion", 1).apply(); return true; }
-        if (!App.prefs.contains("sourcesNotice")) App.prefs.edit().putBoolean("sourcesNotice", true).apply();
+    static synchronized boolean migrate() {
+        if (App.prefs.getInt("sourcesVersion", 0) >= 2 && !added().isEmpty()) {
+            if (stale()) refresh(null);
+            else refreshLinks();
+            return true;
+        }
         if (!fetchIndex(INDEX)) return false;
         addIndex(INDEX);
-        for (Source s : listed(INDEX)) if (s.isDefault && s.known()) add(s);
-        String own = App.prefs.getString("extrasUrl", "");
-        if (!own.isEmpty() && !own.endsWith("/sources/main/sources.txt") && fetchIndex(own)) {   // their own list, not the old default
-            addIndex(own);
-            for (Source s : listed(own)) add(s);
+        for (Source s : listed(INDEX)) {
+            if (s.known() && !s.adult) add(s);
         }
-        refresh(null);
-        for (String n : LEGACY) new File(App.app.getFilesDir(), n).delete();
-        for (File f : App.app.getFilesDir().listFiles()) if (f.getName().matches("iptv-adult\\d+\\.m3u")) f.delete();
-        App.prefs.edit().remove("extrasUrl").putInt("sourcesVersion", 1).apply();
-        return true;
+        boolean allOk = !added().isEmpty();
+        for (Source s : added()) {
+            fetch(s);
+            if (!data(s).exists()) allOk = false;
+        }
+        changed();
+        if (allOk) {
+            App.prefs.edit()
+                .putBoolean("sourcesNotice", false)
+                .putInt("sourcesVersion", 2)
+                .apply();
+        }
+        return allOk;
     }
 }
