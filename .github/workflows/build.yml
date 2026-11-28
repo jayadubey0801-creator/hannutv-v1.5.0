@@ -21,6 +21,13 @@ jobs:
           go-version-file: warp/go.mod
           cache-dependency-path: warp/go.sum
 
+      # Makes sure the platform AGP compiles against is there (the runner usually has it; this only guards against a missing one)
+      - name: Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;34.0.0" > /dev/null || true
+
       - name: Build WARP helper
         run: sh warp/build.sh
 

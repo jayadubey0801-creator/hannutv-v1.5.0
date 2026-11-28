@@ -30,6 +30,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    // Lint is not part of the APK build here: a lint warning must never stop assembleRelease.
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
     buildTypes {
         release {
             minifyEnabled false
