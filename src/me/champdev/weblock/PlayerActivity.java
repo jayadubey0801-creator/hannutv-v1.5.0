@@ -586,7 +586,7 @@ public class PlayerActivity extends Activity {
         chipSubs = chip(R.drawable.ic_p_subs, () -> pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_TEXT, App.t(R.string.player_subtitles), true));
         chipDownload = chip(R.drawable.ic_download, this::confirmDownload);
         chipMore = chip(R.drawable.ic_p_tune, this::more);
-        chipCast = chip(R.drawable.ic_p_cast, () -> { if (casting != null) openRemote(); else pickTv(); });
+        chipCast = chip(R.drawable.ic_tv, () -> { if (casting != null) openRemote(); else pickTv(); });
         chipRotate = chip(R.drawable.ic_p_fullscreen, () -> setRequestedOrientation(landscape()
             ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE));
         bar.addView(chipRow, new LinearLayout.LayoutParams(-1, -2));
@@ -1030,7 +1030,7 @@ public class PlayerActivity extends Activity {
             img.getLayoutParams().width = dp(30);
             img.requestLayout();
         }
-        show(chipCast, !App.tv && (casting != null || Cast.any()), casting != null ? App.t(R.string.cast_playing_on, casting) : App.t(R.string.cast_to_tv));
+        show(chipCast, !App.tv, casting != null ? App.t(R.string.cast_playing_on, casting) : "Play on TV");
         // Under the title: the episode, then what is picked (quality, audio, Sub / Dub, subtitles, server)
         List<String> info = new ArrayList<>();
         if (!epText.isEmpty()) info.add(epText);
@@ -2556,22 +2556,70 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    // ---- Cast (phone): send this video to an AnantPlay TV on the same Wi-Fi, then be its remote ----
+    // ---- TV Cast (phone): Local Wi-Fi + Anywhere Cloud TV (Mobile Data / Any Country) ----
 
     void pickTv() {
-        java.util.List<String[]> list = Cast.targets();
-        String[] labels = new String[list.size() + 1];
-        for (int i = 0; i < list.size(); i++) labels[i] = list.get(i)[0];
-        labels[list.size()] = App.t(R.string.cast_rescan);
-        sheet(App.t(list.isEmpty() ? R.string.cast_no_tv : R.string.cast_to), labels, (d, i) -> {
-            if (i < list.size()) { castTo(list.get(i)); return; }
+        java.util.List<String[]> list = new ArrayList<>(Cast.targets());
+        java.util.List<CloudCast.SavedTv> saved = CloudCast.savedTvs();
+        java.util.List<String[]> all = new ArrayList<>();
+
+        // 1. Local Wi-Fi HANNUTV targets first
+        java.util.Set<String> localAppNames = new java.util.HashSet<>();
+        for (String[] t : list) {
+            if ("app".equals(t[1])) {
+                localAppNames.add(t[2].toLowerCase(Locale.ROOT));
+                all.add(t);
+            }
+        }
+        // 2. Saved Cloud TVs (work on Mobile Data & from anywhere in the world!)
+        for (CloudCast.SavedTv tv : saved) {
+            boolean alsoLocal = localAppNames.contains(tv.name.toLowerCase(Locale.ROOT));
+            String lbl = tv.name + " - HANNUTV (" + (alsoLocal ? "Cloud Backup" : "Saved · Anywhere") + ")";
+            all.add(new String[]{lbl, "cloud", tv.name, tv.tvId});
+        }
+        // 3. Any local DLNA / Chromecast targets
+        for (String[] t : list) {
+            if (!"app".equals(t[1])) all.add(t);
+        }
+
+        int n = all.size();
+        String[] labels = new String[n + 2];
+        for (int i = 0; i < n; i++) labels[i] = all.get(i)[0];
+        labels[n] = "Pair TV with Code";
+        labels[n + 1] = App.t(R.string.cast_rescan);
+
+        sheet(n == 0 ? "Play on TV (Pair or Scan)" : "Play on TV", labels, (d, i) -> {
+            if (i < n) {
+                String[] chosen = all.get(i);
+                if ("cloud".equals(chosen[1])) castToCloud(new CloudCast.SavedTv(chosen[3], chosen[2], ""));
+                else castTo(chosen);
+                return;
+            }
+            if (i == n) {
+                CloudCast.showPairByCodeDialog(this, this::pickTv);
+                return;
+            }
             Cast.rescan(this);
             say(App.t(R.string.cast_looking));
             App.main.postDelayed(() -> { if (!isFinishing() && casting == null) pickTv(); }, 4000);
         });
     }
 
-    /** t = {label, "cast" or "app", name, host:port}: Google Cast through the phone, or AnantPlay on the TV. */
+    /** Sends this video over the internet (Mobile Data / anywhere in the world) to a saved HANNUTV TV. */
+    void castToCloud(CloudCast.SavedTv tv) {
+        say("Sending to " + tv.name + " (Cloud TV)...");
+        CloudCast.sendPlay(this, tv, err -> {
+            if (isFinishing()) return;
+            if (err != null) { Toast.makeText(this, err, Toast.LENGTH_LONG).show(); return; }
+            if (Cast.session != null) { Cast.session.close(); Cast.session = null; }
+            if (player != null) player.pause();
+            casting = tv.name;
+            refreshChips();
+            openRemote();
+        });
+    }
+
+    /** t = {label, "cast"|"dlna"|"app", name, host:port}: local Wi-Fi cast + auto-save for Cloud TV. */
     void castTo(String[] t) {
         String name = t[2];
         say(App.t(R.string.cast_sending, name));
@@ -2580,13 +2628,23 @@ public class PlayerActivity extends Activity {
             m = Cast.describe(getIntent(), player.getCurrentPosition()).put("live", player.isCurrentMediaItemLive()).put("title", title.getText().toString());
         } catch (Exception e) { say(App.t(R.string.cast_failed)); return; }
         Cast.Tv tv = t[1].equals("cast") ? new Chromecast(t[3]) : t[1].equals("dlna") ? new Dlna(t[3]) : new Cast.App2Tv(t[3]);
+        boolean isHannuTv = "app".equals(t[1]);
         App.io.execute(() -> {
             String why;
             try { why = tv.start(m); } catch (Exception e) { android.util.Log.w(TAG, "cast", e); why = App.t(R.string.cast_unreachable, name); tv.close(); }
             String err = why;
             App.main.post(() -> {
                 if (isFinishing()) { if (err == null) tv.close(); return; }
-                if (err != null) { Toast.makeText(this, err, Toast.LENGTH_LONG).show(); return; }
+                if (err != null) {
+                    // If local Wi-Fi failed, automatically fall back to saved Cloud TV!
+                    CloudCast.SavedTv saved = isHannuTv ? CloudCast.findSavedByName(name) : null;
+                    if (saved != null) { castToCloud(saved); return; }
+                    Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (isHannuTv) CloudCast.autoPairFromLocal(this, name, t[3]);
+                CloudCast.activeTvId = null;
+                CloudCast.activeTvName = null;
                 if (Cast.session != null) Cast.session.close();
                 Cast.session = tv;
                 player.pause();
@@ -2598,6 +2656,10 @@ public class PlayerActivity extends Activity {
     }
 
     void openRemote() {
+        if (CloudCast.activeTvId != null) {
+            CloudCast.showRemoteDialog(this);
+            return;
+        }
         if (Cast.session == null) { casting = null; refreshChips(); return; }
         startActivityForResult(new android.content.Intent(this, Cast.Remote.class).putExtra("name", casting)
             .putExtra("title", title.getText().toString()), REQ_CAST);

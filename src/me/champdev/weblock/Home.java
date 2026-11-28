@@ -369,6 +369,7 @@ public class Home extends Activity {
     void refresh() {
         if (refreshing) return;
         Catalog.expire();
+        HannuDashboard.invalidate();
         final int t = tab;
         if (t != 3 && t != 5) {   // poster rows show their placeholders while they load: that is the sign
             build();
@@ -485,6 +486,17 @@ public class Home extends Activity {
         String region = App.region();
         loadHero();
         hannuSupportCard();
+        LinearLayout dashSlot = new LinearLayout(this);
+        dashSlot.setOrientation(LinearLayout.VERTICAL);
+        dashSlot.setClipChildren(false);
+        dashSlot.setVisibility(View.GONE);
+        col.addView(dashSlot);
+        HannuDashboard.Config cachedDash = HannuDashboard.cached();
+        if (cachedDash != null && cachedDash.hasContent()) HannuDashboard.renderInto(this, dashSlot, cachedDash);
+        final int dashId = built;
+        HannuDashboard.fetchAsync(cfg -> {
+            if (dashId == built && tab == 0 && !isFinishing()) HannuDashboard.renderInto(this, dashSlot, cfg);
+        });
         if (Catalog.languages(region).length > 0) {
             String country = new java.util.Locale("", region).getDisplayCountry();
             titleRow(movies, country, "movie", "local=" + region, 1);
@@ -1685,6 +1697,28 @@ public class Home extends Activity {
         });
     }
 
+    /** Phone Settings: view saved Cloud TVs, pair a new TV by code, or remove a saved TV. */
+    void manageSavedTvsDialog() {
+        List<CloudCast.SavedTv> list = CloudCast.savedTvs();
+        String[] items = new String[list.size() + 1];
+        for (int i = 0; i < list.size(); i++) {
+            CloudCast.SavedTv tv = list.get(i);
+            items[i] = tv.name + " (" + tv.tvId + ")  ·  Tap to remove";
+        }
+        items[list.size()] = "+ Pair TV with Code";
+        new AlertDialog.Builder(this).setTitle("Saved Cloud TVs").setItems(items, (d, i) -> {
+            if (i == list.size()) {
+                CloudCast.showPairByCodeDialog(this, this::rebuild);
+            } else {
+                CloudCast.SavedTv tv = list.get(i);
+                confirm("Remove Saved TV?", tv.name + " (" + tv.tvId + ")", "Remove", () -> {
+                    CloudCast.removeSavedTv(tv.tvId);
+                    rebuild();
+                });
+            }
+        }).show();
+    }
+
     /** The DNS servers WARP asks first for Cloudflare's sign-up address (a network that blocks DNS: type your ISP's, from the router). */
     void warpDnsDialog() {
         EditText field = WebActivity.field(this, App.t(R.string.warp_dns_hint), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -1804,7 +1838,7 @@ public class Home extends Activity {
             // Casts from phones open the player by themselves only with "Display over other apps" (Android blocks a closed app otherwise)
             TextView castValue = new TextView(this);
             boolean ready = Cast.canOpen(this);
-            secBox.addView(settingRow(R.drawable.ic_p_cast, App.t(R.string.home_cast_title), App.t(ready ? R.string.home_cast_help_ready : R.string.home_cast_help_allow, Cast.tvName(this)), castValue, v -> {
+            secBox.addView(settingRow(R.drawable.ic_tv, App.t(R.string.home_cast_title), App.t(ready ? R.string.home_cast_help_ready : R.string.home_cast_help_allow, Cast.tvName(this)), castValue, v -> {
                 try {
                     startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
                 } catch (Exception e) {
@@ -1813,6 +1847,19 @@ public class Home extends Activity {
             }));
             castValue.setText(App.t(ready ? R.string.home_ready : R.string.home_allow));
             castValue.setTextColor(ready ? GREEN : ACCENT);
+
+            TextView tvCodeVal = new TextView(this);
+            String myCode = CloudCast.tvId();
+            secBox.addView(settingRow(R.drawable.ic_tv, "Cloud TV Code", "Play from your phone over Mobile Data or anywhere in the world", tvCodeVal, v ->
+                toast("Cloud TV Code: " + myCode)));
+            tvCodeVal.setText(myCode);
+            tvCodeVal.setTextColor(GREEN);
+        } else {
+            TextView savedVal = new TextView(this);
+            List<CloudCast.SavedTv> savedList = CloudCast.savedTvs();
+            secBox.addView(settingRow(R.drawable.ic_tv, "Saved Cloud TVs", "Play on your home TV from Mobile Data or anywhere", savedVal, v -> manageSavedTvsDialog()));
+            savedVal.setText(savedList.isEmpty() ? "Pair TV" : savedList.size() + " saved");
+            savedVal.setTextColor(savedList.isEmpty() ? ACCENT : GREEN);
         }
         TextView urlValue = new TextView(this);
         secBox.addView(settingRow(R.drawable.ic_language, App.t(R.string.home_address_bar), App.t(App.tv ? R.string.home_address_bar_help_tv : R.string.home_address_bar_help_phone), urlValue, v -> {

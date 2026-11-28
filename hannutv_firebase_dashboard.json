@@ -1,0 +1,86 @@
+{
+  "dashboard": {
+    "enabled": true,
+    "trendTitle": "HANNUTV Trend",
+    "top10Title": "Top 10",
+    "trend": {
+      "1": {
+        "name": "Pushpa 2: The Rule",
+        "type": "movie",
+        "badge": "TRENDING"
+      },
+      "2": {
+        "name": "Mirzapur",
+        "type": "series",
+        "badge": "WEB SERIES"
+      },
+      "3": {
+        "name": "Panchayat",
+        "type": "series",
+        "badge": "HIT SERIAL"
+      },
+      "4": {
+        "name": "Aaj Tak",
+        "type": "iptv",
+        "badge": "LIVE TV",
+        "url": "",
+        "poster": ""
+      },
+      "5": {
+        "name": "Stree 2",
+        "type": "movie",
+        "badge": "SUPERHIT"
+      }
+    },
+    "top10": {
+      "1": {
+        "name": "Kalki 2898 AD",
+        "type": "movie"
+      },
+      "2": {
+        "name": "Mirzapur",
+        "type": "series"
+      },
+      "3": {
+        "name": "Panchayat",
+        "type": "series"
+      },
+      "4": {
+        "name": "Animal",
+        "type": "movie"
+      },
+      "5": {
+        "name": "Jawan",
+        "type": "movie"
+      },
+      "6": {
+        "name": "Scam 1992",
+        "type": "series"
+      },
+      "7": {
+        "name": "12th Fail",
+        "type": "movie"
+      },
+      "8": {
+        "name": "The Family Man",
+        "type": "series"
+      },
+      "9": {
+        "name": "K.G.F: Chapter 2",
+        "type": "movie"
+      },
+      "10": {
+        "name": "Farzi",
+        "type": "series"
+      }
+    }
+  },
+  "update": {
+    "version": "1.5.0",
+    "versionCode": 15,
+    "title": "HANNUTV Update Available",
+    "message": "A new update is available! Please download the latest version from our website.",
+    "url": "https://hannutv.blogspot.com/",
+    "force": false
+  }
+}

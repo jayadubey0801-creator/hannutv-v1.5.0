@@ -85,13 +85,16 @@ public class App extends Application {
 
         if (prefs.getBoolean("warp", true)) Warp.start();
         io.execute(AdBlock::load);
-        Warp.whenSettled(() -> io.execute(() -> Sources.migrate()));
 
         if (android.os.Build.VERSION.SDK_INT < 28 || getPackageName().equals(getProcessName())) {
-            if (tv) Cast.start(this);
-            else Cast.discover(this, () -> main.post(() -> {
-                if (PlayerActivity.current != null) PlayerActivity.current.refreshChips();
-            }));
+            if (tv) {
+                Cast.start(this);
+                CloudCast.startTv(this);
+            } else {
+                Cast.discover(this, () -> main.post(() -> {
+                    if (PlayerActivity.current != null) PlayerActivity.current.refreshChips();
+                }));
+            }
         }
 
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
