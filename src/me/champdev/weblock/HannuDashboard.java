@@ -167,8 +167,9 @@ final class HannuDashboard {
 
         FrameLayout art = new FrameLayout(home);
         ImageView img = new ImageView(home);
-        img.setScaleType(item.isIptv() ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
-        if (item.isIptv()) img.setPadding(home.dp(10), home.dp(10), home.dp(10), home.dp(10));
+        boolean logoStyle = item.isIptv() && (item.poster.isEmpty() || item.poster.toLowerCase(Locale.ROOT).endsWith(".png"));
+        img.setScaleType(logoStyle ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
+        if (logoStyle) img.setPadding(home.dp(10), home.dp(10), home.dp(10), home.dp(10));
         art.addView(img, new FrameLayout.LayoutParams(-1, -1));
 
         TextView letter = home.text(item.name.isEmpty() ? "H" : item.name.substring(0, 1).toUpperCase(Locale.ROOT),
@@ -248,8 +249,9 @@ final class HannuDashboard {
                 AdActivity.launch(home, play);
                 return;
             }
-            // 2. No URL provided -> auto-match channel name from IPTV playlist!
-            Iptv.Channel match = findIptvChannel(item.name);
+            // 2. Channel name in url field (e.g. "Colors MENA HD (720p)") OR item.name -> auto-match from IPTV playlist!
+            Iptv.Channel match = !item.url.isEmpty() ? findIptvChannel(item.url) : null;
+            if (match == null) match = findIptvChannel(item.name);
             if (match != null) {
                 Iptv.play(home, match);
             } else {
@@ -302,16 +304,22 @@ final class HannuDashboard {
     private static Iptv.Channel findIptvChannel(String name) {
         if (name == null || name.trim().isEmpty()) return null;
         String q = name.trim().toLowerCase(Locale.ROOT);
+        String qBase = q.replaceAll("\\s*\\([^)]*\\)", "").trim();
         List<Iptv.Channel> all = Iptv.all();
         if (all == null) return null;
         Iptv.Channel partial = null;
+        Iptv.Channel loose = null;
         for (Iptv.Channel c : all) {
             if (c.name == null) continue;
             String cn = c.name.trim().toLowerCase(Locale.ROOT);
             if (cn.equals(q)) return c;
             if (partial == null && (cn.contains(q) || q.contains(cn))) partial = c;
+            if (loose == null && !qBase.isEmpty()) {
+                String cnBase = cn.replaceAll("\\s*\\([^)]*\\)", "").trim();
+                if (cnBase.equals(qBase) || cnBase.contains(qBase)) loose = c;
+            }
         }
-        return partial;
+        return partial != null ? partial : loose;
     }
 
     // ==================== PARSING (SUPPORTS BOTH JSON ARRAYS & FIREBASE OBJECT MAPS) ====================
@@ -374,7 +382,9 @@ final class HannuDashboard {
         Item it = new Item();
         it.name = o.optString("name", o.optString("title", "")).trim();
         it.type = o.optString("type", "movie").trim().toLowerCase(Locale.ROOT);
-        it.id = o.optString("imdb", o.optString("id", "")).trim();
+        String rawId = o.optString("imdb", o.optString("id", "")).trim();
+        java.util.regex.Matcher im = java.util.regex.Pattern.compile("tt\\d+").matcher(rawId);
+        it.id = im.find() ? im.group() : rawId;
         it.tmdb = o.optString("tmdb", "").trim();
         it.poster = o.optString("poster", o.optString("image", o.optString("logo", ""))).trim();
         it.year = o.optString("year", "").trim();
@@ -396,7 +406,8 @@ final class HannuDashboard {
     private static void enrichItem(Item it) {
         if (it.isIptv()) {
             if (it.poster.isEmpty()) {
-                Iptv.Channel c = findIptvChannel(it.name);
+                Iptv.Channel c = (!it.url.isEmpty() && !it.url.startsWith("http")) ? findIptvChannel(it.url) : null;
+                if (c == null) c = findIptvChannel(it.name);
                 if (c != null && c.logo != null && c.logo.startsWith("http")) it.poster = c.logo;
             }
             return;
