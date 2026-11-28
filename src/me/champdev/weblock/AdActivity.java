@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -24,16 +25,16 @@ import com.unity3d.ads.IUnityAdsShowListener;
 import com.unity3d.ads.UnityAds;
 import com.unity3d.ads.UnityAdsShowOptions;
 
-import java.net.InetAddress;
-
 public class AdActivity extends Activity {
     private static final String TAG = "HannuAds";
     static final String GAME_ID = "800405137";
+    // Tries standard Waterfall placements first, then BP_ placements
     static final String[] PLACEMENTS = {
+        "Interstitial_Android",
+        "Rewarded_Android",
         "BP_Interstitial_Android",
         "BP_Rewarded_Android"
     };
-    static final String[] PROBE_HOSTS = {"unity3d.com", "unityads.unity3d.com", "config.unityads.unity3d.com"};
 
     private static volatile boolean initialized;
     private static volatile boolean initializing;
@@ -41,8 +42,9 @@ public class AdActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView statusText, skipBtn;
+    private LinearLayout sponsorBox;
     private View blockOverlay;
-    private int timeLeft = 5;
+    private int timeLeft = 10;
     private boolean canSkip, countdownStarted, adShown, adOpened, navigated, adblockDetected;
 
     public static void init(Context ctx) {
@@ -104,8 +106,7 @@ public class AdActivity extends Activity {
         super.onCreate(savedInstanceState);
         try {
             buildUi();
-            checkAdBlocker();
-            startUnityFlow();
+            checkDnsAndStart();
         } catch (Throwable t) {
             Log.e(TAG, "AdActivity onCreate error", t);
             goNext();
@@ -119,31 +120,44 @@ public class AdActivity extends Activity {
         LinearLayout center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER);
+        center.setPadding(Home.dp(this, 24), 0, Home.dp(this, 24), 0);
 
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_logo);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Home.dp(this, 68), Home.dp(this, 68));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Home.dp(this, 76), Home.dp(this, 76));
         lp.bottomMargin = Home.dp(this, 18);
         center.addView(logo, lp);
 
-        center.addView(new Home.Spinner(this), new LinearLayout.LayoutParams(Home.dp(this, 40), Home.dp(this, 40)));
+        center.addView(new Home.Spinner(this), new LinearLayout.LayoutParams(Home.dp(this, 42), Home.dp(this, 42)));
+
         statusText = new TextView(this);
-        statusText.setText("Loading Ad...");
+        statusText.setText("Connecting HANNUTV Sponsored...");
         statusText.setTextColor(Color.WHITE);
-        statusText.setTextSize(16);
+        statusText.setTextSize(17);
         statusText.setTypeface(null, Typeface.BOLD);
-        statusText.setPadding(0, Home.dp(this, 14), 0, 0);
-        center.addView(statusText);
+        statusText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(-1, -2);
+        stp.topMargin = Home.dp(this, 16);
+        center.addView(statusText, stp);
+
+        sponsorBox = new LinearLayout(this);
+        sponsorBox.setOrientation(LinearLayout.VERTICAL);
+        sponsorBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        sponsorBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(-1, -2);
+        sbp.topMargin = Home.dp(this, 24);
+        center.addView(sponsorBox, sbp);
+
         root.addView(center, new FrameLayout.LayoutParams(-1, -1));
 
         skipBtn = new TextView(this);
-        skipBtn.setText("Loading Ad...");
+        skipBtn.setText("Connecting...");
         skipBtn.setTextColor(Color.WHITE);
         skipBtn.setTextSize(14);
         skipBtn.setTypeface(null, Typeface.BOLD);
         skipBtn.setPadding(Home.dp(this, 18), Home.dp(this, 10), Home.dp(this, 18), Home.dp(this, 10));
-        skipBtn.setBackground(Home.rounded(0xCC000000, Home.dp(this, 24)));
-        skipBtn.setFocusable(true);
+        skipBtn.setBackground(Home.rounded(0xCC22202B, Home.dp(this, 24)));
+        skipBtn.setFocusable(false);
         skipBtn.setOnClickListener(v -> {
             if (canSkip && !adblockDetected) goNext();
         });
@@ -152,27 +166,71 @@ public class AdActivity extends Activity {
         root.addView(skipBtn, sp);
 
         TextView badge = new TextView(this);
-        badge.setText("Ad");
+        badge.setText("HANNUTV Sponsored");
         badge.setTextColor(Color.BLACK);
-        badge.setTextSize(12);
+        badge.setTextSize(11);
         badge.setTypeface(null, Typeface.BOLD);
         badge.setPadding(Home.dp(this, 12), Home.dp(this, 5), Home.dp(this, 12), Home.dp(this, 5));
-        badge.setBackground(Home.rounded(0xFFFFC107, Home.dp(this, 4)));
+        badge.setBackground(Home.rounded(0xFFFFC107, Home.dp(this, 6)));
         FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
         bp.setMargins(Home.dp(this, 20), 0, 0, Home.dp(this, 24));
         root.addView(badge, bp);
 
+        // Full-screen DNS / AdBlocker warning overlay (blocks server connection & movie playback)
         LinearLayout blocked = new LinearLayout(this);
         blocked.setOrientation(LinearLayout.VERTICAL);
         blocked.setGravity(Gravity.CENTER);
-        blocked.setBackgroundColor(0xFA000000);
+        blocked.setBackgroundColor(0xFA0E0C13);
+        blocked.setPadding(Home.dp(this, 28), 0, Home.dp(this, 28), 0);
+        blocked.setClickable(true);
+
+        ImageView bLogo = new ImageView(this);
+        bLogo.setImageResource(R.drawable.ic_logo);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Home.dp(this, 68), Home.dp(this, 68));
+        blp.bottomMargin = Home.dp(this, 16);
+        blocked.addView(bLogo, blp);
+
+        TextView bHead = new TextView(this);
+        bHead.setText("Private DNS / AdBlocker Detected!");
+        bHead.setTextColor(Home.ACCENT);
+        bHead.setTextSize(20);
+        bHead.setTypeface(null, Typeface.BOLD);
+        bHead.setGravity(Gravity.CENTER);
+        blocked.addView(bHead);
+
         TextView bt = new TextView(this);
-        bt.setText("AdBlocker Detected!\n\nPlease turn off Private DNS / AdGuard\nto continue watching.");
+        bt.setText("Server connect nahi ho sakta aur movie play nahi hogi.\n\nPlease phone Settings mein Private DNS / AdGuard OFF karein aur Retry dabaye.");
         bt.setTextColor(Color.WHITE);
-        bt.setTextSize(18);
+        bt.setTextSize(15);
         bt.setGravity(Gravity.CENTER);
-        bt.setPadding(Home.dp(this, 24), 0, Home.dp(this, 24), 0);
+        bt.setPadding(0, Home.dp(this, 12), 0, Home.dp(this, 22));
         blocked.addView(bt);
+
+        LinearLayout bRow = new LinearLayout(this);
+        bRow.setGravity(Gravity.CENTER);
+        TextView retryBtn = new TextView(this);
+        retryBtn.setText("Retry");
+        retryBtn.setTextColor(Color.WHITE);
+        retryBtn.setTextSize(15);
+        retryBtn.setTypeface(null, Typeface.BOLD);
+        retryBtn.setPadding(Home.dp(this, 26), Home.dp(this, 11), Home.dp(this, 26), Home.dp(this, 11));
+        retryBtn.setBackground(Home.rounded(Home.ACCENT, Home.dp(this, 22)));
+        retryBtn.setFocusable(true);
+        retryBtn.setOnClickListener(v -> checkDnsAndStart());
+        bRow.addView(retryBtn);
+
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("Back");
+        closeBtn.setTextColor(Home.MUTED);
+        closeBtn.setTextSize(15);
+        closeBtn.setPadding(Home.dp(this, 22), Home.dp(this, 11), Home.dp(this, 22), Home.dp(this, 11));
+        closeBtn.setFocusable(true);
+        closeBtn.setOnClickListener(v -> finish());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.leftMargin = Home.dp(this, 12);
+        bRow.addView(closeBtn, clp);
+
+        blocked.addView(bRow);
         blocked.setVisibility(View.GONE);
         blockOverlay = blocked;
         root.addView(blocked, new FrameLayout.LayoutParams(-1, -1));
@@ -180,10 +238,29 @@ public class AdActivity extends Activity {
         setContentView(root);
     }
 
+    private void checkDnsAndStart() {
+        DnsGuard.check(this, blocked -> {
+            if (isFinishing()) return;
+            if (blocked) {
+                adblockDetected = true;
+                ui.removeCallbacks(tick);
+                canSkip = false;
+                blockOverlay.setVisibility(View.VISIBLE);
+                skipBtn.setVisibility(View.GONE);
+            } else {
+                adblockDetected = false;
+                blockOverlay.setVisibility(View.GONE);
+                skipBtn.setVisibility(View.VISIBLE);
+                if (!countdownStarted && !adShown) startUnityFlow();
+            }
+        });
+    }
+
     private void startUnityFlow() {
+        // If Unity ad doesn't open within 4s (e.g. NO_FILL), show Adsterra Sponsored Banner + 10s skippable countdown
         ui.postDelayed(() -> {
-            if (!adOpened && !isFinishing()) startCountdownIfNeeded();
-        }, 6000);
+            if (!adOpened && !isFinishing() && !adblockDetected) startSponsoredFallback();
+        }, 4000);
         try {
             String cached = readyPlacement;
             if (cached != null) {
@@ -204,20 +281,20 @@ public class AdActivity extends Activity {
                     @Override public void onInitializationFailed(UnityAds.UnityAdsInitializationError err, String msg) {
                         initializing = false;
                         Log.w(TAG, "Unity init failed: " + err + " - " + msg);
-                        ui.post(() -> startCountdownIfNeeded());
+                        ui.post(() -> startSponsoredFallback());
                     }
                 });
             }
         } catch (Throwable t) {
             Log.e(TAG, "startUnityFlow error", t);
-            startCountdownIfNeeded();
+            startSponsoredFallback();
         }
     }
 
     private void loadPlacement(int idx) {
         if (isFinishing() || adblockDetected || adShown) return;
         if (idx >= PLACEMENTS.length) {
-            startCountdownIfNeeded();
+            startSponsoredFallback();
             return;
         }
         String p = PLACEMENTS[idx];
@@ -233,7 +310,7 @@ public class AdActivity extends Activity {
             });
         } catch (Throwable t) {
             Log.e(TAG, "Unity load error", t);
-            startCountdownIfNeeded();
+            startSponsoredFallback();
         }
     }
 
@@ -261,21 +338,33 @@ public class AdActivity extends Activity {
         } catch (Throwable t) {
             Log.e(TAG, "Unity show error", t);
             adShown = false;
-            startCountdownIfNeeded();
+            startSponsoredFallback();
         }
+    }
+
+    private void startSponsoredFallback() {
+        if (countdownStarted || adblockDetected || isFinishing()) return;
+        countdownStarted = true;
+        statusText.setText("HANNUTV Sponsored");
+        if (sponsorBox.getChildCount() == 0) {
+            sponsorBox.addView(AdsterraBanner.create(this));
+        }
+        sponsorBox.setVisibility(View.VISIBLE);
+        ui.post(tick);
     }
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (isFinishing() || adblockDetected) return;
             if (timeLeft > 0) {
-                skipBtn.setText("Skip in " + timeLeft);
+                skipBtn.setText("Skip in " + timeLeft + "s");
                 timeLeft--;
                 ui.postDelayed(this, 1000);
             } else {
                 canSkip = true;
                 skipBtn.setText("Skip Ad  \u25B6");
                 skipBtn.setTextColor(Color.BLACK);
+                skipBtn.setFocusable(true);
                 GradientDrawable normal = Home.rounded(Color.WHITE, Home.dp(AdActivity.this, 24));
                 GradientDrawable focus = Home.rounded(Color.WHITE, Home.dp(AdActivity.this, 24));
                 focus.setStroke(Home.dp(AdActivity.this, 3), Home.ACCENT);
@@ -288,57 +377,22 @@ public class AdActivity extends Activity {
         }
     };
 
-    private void startCountdownIfNeeded() {
-        if (countdownStarted || adblockDetected || isFinishing()) return;
-        countdownStarted = true;
-        statusText.setText("Preparing your stream...");
-        ui.post(tick);
-    }
-
     private final Runnable adblockWatch = new Runnable() {
         @Override public void run() {
             if (isFinishing() || navigated) return;
-            checkAdBlocker();
-            ui.postDelayed(this, 4000);
-        }
-    };
-
-    private void checkAdBlocker() {
-        App.io.execute(() -> {
-            boolean blocked = false;
-            for (String host : PROBE_HOSTS) {
-                try {
-                    for (InetAddress a : InetAddress.getAllByName(host)) {
-                        String ip = a.getHostAddress();
-                        if (a.isLoopbackAddress() || "0.0.0.0".equals(ip) || "::".equals(ip)) {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                } catch (Exception ignored) { }
-                if (blocked) break;
-            }
-            boolean isBlocked = blocked;
-            ui.post(() -> {
-                if (isFinishing()) return;
-                if (isBlocked && !adblockDetected) {
+            DnsGuard.check(AdActivity.this, blocked -> {
+                if (isFinishing() || navigated) return;
+                if (blocked && !adblockDetected) {
                     adblockDetected = true;
                     ui.removeCallbacks(tick);
                     canSkip = false;
                     blockOverlay.setVisibility(View.VISIBLE);
                     skipBtn.setVisibility(View.GONE);
-                } else if (!isBlocked && adblockDetected) {
-                    adblockDetected = false;
-                    blockOverlay.setVisibility(View.GONE);
-                    skipBtn.setVisibility(View.VISIBLE);
-                    countdownStarted = false;
-                    timeLeft = 5;
-                    adShown = false;
-                    startUnityFlow();
                 }
             });
-        });
-    }
+            ui.postDelayed(this, 5000);
+        }
+    };
 
     @SuppressWarnings("deprecation")
     private void goNext() {
@@ -358,11 +412,11 @@ public class AdActivity extends Activity {
         super.onResume();
         if (adOpened && !navigated && !adblockDetected) {
             preloadNext(0);
-            ui.postDelayed(this::goNext, 800);
+            ui.postDelayed(this::goNext, 600);
             return;
         }
         ui.removeCallbacks(adblockWatch);
-        ui.postDelayed(adblockWatch, 4000);
+        ui.postDelayed(adblockWatch, 5000);
     }
 
     @Override protected void onPause() {
@@ -370,8 +424,21 @@ public class AdActivity extends Activity {
         super.onPause();
     }
 
+    /** Back button is strictly blocked while ad is loading and during the 10-second timer. */
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (adblockDetected) {
+                if (e.getAction() == KeyEvent.ACTION_UP) finish();
+                return true;
+            }
+            if (!canSkip) return true;   // swallow Back completely until 10s ad finishes
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
     @Override public void onBackPressed() {
-        if (canSkip && !adblockDetected) goNext();
+        if (adblockDetected) { finish(); return; }
+        if (canSkip) goNext();
     }
 
     @Override protected void onDestroy() {

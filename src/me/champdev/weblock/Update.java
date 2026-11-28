@@ -20,10 +20,10 @@ import org.json.JSONObject;
 
 import java.util.function.Consumer;
 
-/** Checks Firebase Realtime Database for a HANNUTV update and sends users directly to the HANNUTV website. */
+/** Checks Firebase Realtime Database for a HANNUTV update and sends users directly to https://hannutv.blogspot.com/. */
 final class Update {
     static final String FIREBASE_URL = "https://hannutv-54545-default-rtdb.firebaseio.com/update.json";
-    static final String WEBSITE_URL = "https://YOUR-HANNUTV-WEBSITE.com";   // <-- Yahan apni HANNUTV website ka link daalo
+    static final String WEBSITE_URL = "https://hannutv.blogspot.com/";
     static final long EVERY = 3600L * 1000;
     static final int HOURLY = 7001, AT_BOOT = 7002;
     private static volatile boolean busy;
@@ -66,7 +66,6 @@ final class Update {
         return auto() && !busy;
     }
 
-    /** Fetches update.json from Firebase Realtime Database. */
     static boolean check() {
         busy = true;
         try {
@@ -98,7 +97,6 @@ final class Update {
         }
     }
 
-    /** Checks Firebase on startup and shows the update popup immediately when a newer release is live. */
     static void checkAndShow(Activity a) {
         if (shownInSession) return;
         App.io.execute(() -> {

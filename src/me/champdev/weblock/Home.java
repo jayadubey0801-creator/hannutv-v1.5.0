@@ -482,10 +482,14 @@ public class Home extends Activity {
         // The viewer's own country first (its languages' most popular titles), then the world's
         String region = App.region();
         loadHero();
+        hannuSupportCard();
         if (Catalog.languages(region).length > 0) {
             String country = new java.util.Locale("", region).getDisplayCountry();
             titleRow(movies, country, "movie", "local=" + region, 1);
+            col.addView(AdsterraBanner.create(this));
             titleRow(shows, country, "series", "local=" + region, 2);
+        } else {
+            col.addView(AdsterraBanner.create(this));
         }
         // The rows below the first screen are added a frame later, so Home shows up at once
         final int id = built;
@@ -1214,6 +1218,7 @@ public class Home extends Activity {
         String genre = fixedGenre.isEmpty() ? genres.getOrDefault(tab, firstList()) : fixedGenre;
         if (fixedGenre.isEmpty()) platformRow(type);
         // The chips say which list this is; only the Anime tab has one fixed list, under its own heading
+        col.addView(AdsterraBanner.create(this));
         col.addView(fixedGenre.isEmpty() ? genreChips() : heading(App.t(R.string.home_popular_animation)));
         if (genre.startsWith(Catalog.LANG)) languageRows(type, genre.substring(Catalog.LANG.length()));
         LinearLayout holder = new LinearLayout(this);
@@ -1319,6 +1324,7 @@ public class Home extends Activity {
 
     void sportsTab() {
         sourcesNote(Sources.SITES);
+        col.addView(AdsterraBanner.create(this));
         for (String cat : new String[]{Cats.SPORTS, Cats.LIVE}) {
             List<Sites.Site> sites = Sites.load().get(cat);
             if (sites == null) continue;
@@ -1997,6 +2003,89 @@ public class Home extends Activity {
         hannuCard();
         secOpen = true;
         updateChips();
+    }
+
+    /** Home screen support bar: Connect on HANNUTV Support -> Telegram + Website directly. */
+    void hannuSupportCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(u(14, 12), u(10, 10), u(14, 12), u(10, 10));
+        card.setBackground(rounded(CARD, dp(14)));
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2);
+        cl.topMargin = dp(10);
+        cl.bottomMargin = dp(4);
+        col.addView(card, cl);
+
+        TextView head = text("Connect on HANNUTV Support", sp(15, 13), TEXT, true);
+        head.setPadding(dp(2), 0, 0, dp(8));
+        card.addView(head);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        // Telegram button with Telegram icon -> https://t.me/HANNUTV
+        LinearLayout tg = new LinearLayout(this);
+        tg.setGravity(Gravity.CENTER);
+        tg.setPadding(dp(12), dp(9), dp(12), dp(9));
+        tg.setBackground(rounded(0xFF229ED9, dp(10)));
+        ImageView tgIc = new ImageView(this);
+        tgIc.setImageDrawable(telegramIcon());
+        LinearLayout.LayoutParams til = new LinearLayout.LayoutParams(dp(20), dp(20));
+        til.rightMargin = dp(8);
+        tg.addView(tgIc, til);
+        tg.addView(text("Telegram", sp(14, 13), Color.WHITE, true));
+        focusable(tg, dp(10));
+        tg.setOnClickListener(v -> openLink("https://t.me/HANNUTV"));
+        LinearLayout.LayoutParams tgl = new LinearLayout.LayoutParams(0, -2, 1);
+        tgl.rightMargin = dp(8);
+        row.addView(tg, tgl);
+
+        // Website button -> https://hannutv.blogspot.com/
+        LinearLayout webBtn = new LinearLayout(this);
+        webBtn.setGravity(Gravity.CENTER);
+        webBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
+        webBtn.setBackground(rounded(ACCENT, dp(10)));
+        ImageView webIc = new ImageView(this);
+        webIc.setImageResource(R.drawable.ic_language);
+        webIc.setColorFilter(Color.WHITE);
+        LinearLayout.LayoutParams wil = new LinearLayout.LayoutParams(dp(20), dp(20));
+        wil.rightMargin = dp(8);
+        webBtn.addView(webIc, wil);
+        webBtn.addView(text("Website", sp(14, 13), Color.WHITE, true));
+        focusable(webBtn, dp(10));
+        webBtn.setOnClickListener(v -> openLink("https://hannutv.blogspot.com/"));
+        row.addView(webBtn, new LinearLayout.LayoutParams(0, -2, 1));
+
+        card.addView(row);
+    }
+
+    /** Crisp vector Telegram paper-plane icon (no external XML resource required). */
+    android.graphics.drawable.Drawable telegramIcon() {
+        return new android.graphics.drawable.Drawable() {
+            final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            final android.graphics.Path path = new android.graphics.Path();
+            @Override public void draw(android.graphics.Canvas c) {
+                Rect b = getBounds();
+                float w = b.width(), h = b.height();
+                if (w <= 0 || h <= 0) return;
+                p.setColor(Color.WHITE);
+                p.setStyle(android.graphics.Paint.Style.FILL);
+                path.reset();
+                path.moveTo(b.left + w * 0.90f, b.top + h * 0.14f);
+                path.lineTo(b.left + w * 0.08f, b.top + h * 0.46f);
+                path.lineTo(b.left + w * 0.34f, b.top + h * 0.56f);
+                path.lineTo(b.left + w * 0.76f, b.top + h * 0.28f);
+                path.lineTo(b.left + w * 0.45f, b.top + h * 0.62f);
+                path.lineTo(b.left + w * 0.44f, b.top + h * 0.85f);
+                path.lineTo(b.left + w * 0.56f, b.top + h * 0.72f);
+                path.lineTo(b.left + w * 0.77f, b.top + h * 0.86f);
+                path.close();
+                c.drawPath(path, p);
+            }
+            @Override public void setAlpha(int a) { p.setAlpha(a); }
+            @Override public void setColorFilter(android.graphics.ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        };
     }
 
     /** Settings, at the foot: the HANNUTV logo and name, and the bell (what Firebase sent in the last 24 hours). */

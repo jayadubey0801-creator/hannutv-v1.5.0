@@ -5,58 +5,84 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.view.Gravity;
-import android.view.ViewGroup;
+import android.view.View;
+import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
+/** Clean 320x50 Adsterra banner view for Home, Tabs, Title pages and Sponsored screen. */
 final class AdsterraBanner {
-    static final String HTML = "<!DOCTYPE html><html><head>"
-        + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no\">"
-        + "<style>html,body{margin:0;padding:0;background:transparent;display:flex;justify-content:center;align-items:center;height:100%;overflow:hidden;}</style>"
+    static final String KEY = "a39df283f6ad10c34e229e5715bceff5";
+
+    private static final String HTML = "<!DOCTYPE html><html><head>"
+        + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'/>"
+        + "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1A1721;overflow:hidden;display:flex;align-items:center;justify-content:center;}</style>"
         + "</head><body>"
-        + "<script type=\"text/javascript\">"
-        + "atOptions={'key':'a39df283f6ad10c34e229e5715bceff5','format':'iframe','height':50,'width':320,'params':{}};"
+        + "<script type='text/javascript'>"
+        + "atOptions={'key':'" + KEY + "','format':'iframe','height':50,'width':320,'params':{}};"
         + "</script>"
-        + "<script type=\"text/javascript\" src=\"https://www.highrevenueformat.com/a39df283f6ad10c34e229e5715bceff5/invoke.js\"></script>"
+        + "<script type='text/javascript' src='https://www.highperformanceformat.com/" + KEY + "/invoke.js'></script>"
         + "</body></html>";
 
-    static FrameLayout create(Context c) {
-        FrameLayout box = new FrameLayout(c);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Home.dp(c, 58));
-        lp.topMargin = Home.dp(c, 10);
-        lp.bottomMargin = Home.dp(c, 10);
-        box.setLayoutParams(lp);
-        box.setBackground(Home.rounded(Home.CARD, Home.dp(c, 10)));
-        box.setFocusable(false);
-        box.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+    static View create(Context ctx) {
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, -2);
+        wlp.setMargins(0, Home.dp(ctx, 10), 0, Home.dp(ctx, 10));
+        wrap.setLayoutParams(wlp);
 
-        WebView w = new WebView(c.getApplicationContext());
-        w.setBackgroundColor(Color.TRANSPARENT);
-        w.setFocusable(false);
-        w.setVerticalScrollBarEnabled(false);
-        w.setHorizontalScrollBarEnabled(false);
-        WebSettings s = w.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        w.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                String u = r.getUrl().toString();
-                if (u.startsWith("http") && !u.contains("highrevenueformat.com")) {
-                    try {
-                        c.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                    } catch (Exception ignored) { }
-                    return true;
+        FrameLayout box = new FrameLayout(ctx);
+        box.setBackground(Home.rounded(Home.CARD, Home.dp(ctx, 10)));
+        box.setClipToOutline(true);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(Home.dp(ctx, 324), Home.dp(ctx, 56));
+        wrap.addView(box, new LinearLayout.LayoutParams(Home.dp(ctx, 324), Home.dp(ctx, 56)));
+
+        TextView label = new TextView(ctx);
+        label.setText("HANNUTV Sponsored");
+        label.setTextColor(Home.MUTED);
+        label.setTextSize(11);
+        label.setGravity(Gravity.CENTER);
+        box.addView(label, new FrameLayout.LayoutParams(-1, -1));
+
+        try {
+            WebView wv = new WebView(ctx.getApplicationContext());
+            wv.setBackgroundColor(Color.TRANSPARENT);
+            wv.setVerticalScrollBarEnabled(false);
+            wv.setHorizontalScrollBarEnabled(false);
+            wv.setFocusable(false);
+            wv.setFocusableInTouchMode(false);
+            WebSettings s = wv.getSettings();
+            s.setJavaScriptEnabled(true);
+            s.setDomStorageEnabled(true);
+            s.setLoadWithOverviewMode(true);
+            s.setUseWideViewPort(true);
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            s.setUserAgentString(s.getUserAgentString().replace("; wv", "").replace(" Version/4.0", ""));
+            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+            wv.setWebViewClient(new WebViewClient() {
+                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                    String u = r.getUrl().toString();
+                    if (u.startsWith("http") && !u.contains("highperformanceformat.com") && !u.contains("hannutv.blogspot.com")) {
+                        try {
+                            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            ctx.startActivity(i);
+                        } catch (Exception ignored) { }
+                        return true;
+                    }
+                    return false;
                 }
-                return false;
-            }
-        });
-        w.loadDataWithBaseURL("https://www.highrevenueformat.com/", HTML, "text/html", "UTF-8", null);
-        box.addView(w, new FrameLayout.LayoutParams(Home.dp(c, 324), Home.dp(c, 54), Gravity.CENTER));
-        return box;
+            });
+            box.addView(wv, new FrameLayout.LayoutParams(Home.dp(ctx, 320), Home.dp(ctx, 50), Gravity.CENTER));
+            wv.loadDataWithBaseURL("https://hannutv.blogspot.com/", HTML, "text/html", "UTF-8", null);
+        } catch (Throwable ignored) { }
+
+        return wrap;
     }
 }

@@ -197,6 +197,7 @@ public class TitleActivity extends Home {
         buttons.setClipChildren(false);
         scroller.addView(buttons);
         col.addView(scroller);
+        col.addView(AdsterraBanner.create(this));
         if (firstCard == null) firstCard = watch;
 
         // The sites that carry this kind of title: tap one and its own search box is filled in with the title
