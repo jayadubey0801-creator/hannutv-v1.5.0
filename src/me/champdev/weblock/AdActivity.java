@@ -39,7 +39,7 @@ public class AdActivity extends Activity {
     private static final String TAG = "HannuAds";
 
     // <-- Yahan apna Adsterra Active Smartlink_1 URL paste karo (COPY LINK button se) -->
-    static final String SMARTLINK_URL = "PASTE_YOUR_SMARTLINK_1_URL_HERE";
+    static final String SMARTLINK_URL = "https://asiafilm.org/4/6a0072dfddbd45e6f448fa2a00d2df90";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private WebView adWeb;
