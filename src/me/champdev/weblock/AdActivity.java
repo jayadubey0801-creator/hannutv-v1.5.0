@@ -10,9 +10,11 @@ import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -25,41 +27,89 @@ import com.unity3d.ads.UnityAdsShowOptions;
 import java.net.InetAddress;
 
 public class AdActivity extends Activity {
+    private static final String TAG = "HannuAds";
     static final String GAME_ID = "800405137";
-    static final String INTERSTITIAL = "BP_Interstitial_Android";
-    static final String REWARDED = "BP_Rewarded_Android";
+    static final String[] PLACEMENTS = {
+        "BP_Interstitial_Android",
+        "BP_Rewarded_Android"
+    };
     static final String[] PROBE_HOSTS = {"unity3d.com", "unityads.unity3d.com", "config.unityads.unity3d.com"};
 
     private static volatile boolean initialized;
+    private static volatile boolean initializing;
+    private static volatile String readyPlacement;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView statusText, skipBtn;
     private View blockOverlay;
-    private int timeLeft = 10;
-    private boolean canSkip, countdownStarted, adShown, navigated, adblockDetected;
+    private int timeLeft = 5;
+    private boolean canSkip, countdownStarted, adShown, adOpened, navigated, adblockDetected;
 
     public static void init(Context ctx) {
-        if (initialized || UnityAds.isInitialized()) {
-            initialized = true;
-            return;
+        try {
+            if (UnityAds.isInitialized()) {
+                initialized = true;
+                preloadNext(0);
+                return;
+            }
+            if (initializing) return;
+            initializing = true;
+            UnityAds.initialize(ctx.getApplicationContext(), GAME_ID, false, new IUnityAdsInitializationListener() {
+                @Override public void onInitializationComplete() {
+                    initializing = false;
+                    initialized = true;
+                    preloadNext(0);
+                }
+                @Override public void onInitializationFailed(UnityAds.UnityAdsInitializationError err, String msg) {
+                    initializing = false;
+                    Log.w(TAG, "Unity init failed: " + err + " - " + msg);
+                }
+            });
+        } catch (Throwable t) {
+            initializing = false;
+            Log.e(TAG, "Unity init error", t);
         }
-        UnityAds.initialize(ctx.getApplicationContext(), GAME_ID, false, new IUnityAdsInitializationListener() {
-            @Override public void onInitializationComplete() { initialized = true; }
-            @Override public void onInitializationFailed(UnityAds.UnityAdsInitializationError err, String msg) { }
-        });
+    }
+
+    private static void preloadNext(int idx) {
+        if (idx >= PLACEMENTS.length || readyPlacement != null) return;
+        String p = PLACEMENTS[idx];
+        try {
+            UnityAds.load(p, new IUnityAdsLoadListener() {
+                @Override public void onUnityAdsAdLoaded(String id) {
+                    readyPlacement = id;
+                }
+                @Override public void onUnityAdsFailedToLoad(String id, UnityAds.UnityAdsLoadError err, String msg) {
+                    preloadNext(idx + 1);
+                }
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "Unity preload error", t);
+        }
     }
 
     public static void launch(Activity from, Intent nextIntent) {
-        Intent i = new Intent(from, AdActivity.class);
-        i.putExtra("next", nextIntent);
-        from.startActivity(i);
+        if (from == null || nextIntent == null) return;
+        try {
+            Intent i = new Intent(from, AdActivity.class);
+            i.putExtra("next", nextIntent);
+            from.startActivity(i);
+        } catch (Throwable t) {
+            Log.e(TAG, "AdActivity launch failed", t);
+            try { from.startActivity(nextIntent); } catch (Throwable ignored) { }
+        }
     }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        buildUi();
-        checkAdBlocker();
-        startUnityFlow();
+        try {
+            buildUi();
+            checkAdBlocker();
+            startUnityFlow();
+        } catch (Throwable t) {
+            Log.e(TAG, "AdActivity onCreate error", t);
+            goNext();
+        }
     }
 
     private void buildUi() {
@@ -69,13 +119,20 @@ public class AdActivity extends Activity {
         LinearLayout center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER);
-        center.addView(new Home.Spinner(this), new LinearLayout.LayoutParams(Home.dp(this, 44), Home.dp(this, 44)));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_logo);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Home.dp(this, 68), Home.dp(this, 68));
+        lp.bottomMargin = Home.dp(this, 18);
+        center.addView(logo, lp);
+
+        center.addView(new Home.Spinner(this), new LinearLayout.LayoutParams(Home.dp(this, 40), Home.dp(this, 40)));
         statusText = new TextView(this);
         statusText.setText("Loading Ad...");
         statusText.setTextColor(Color.WHITE);
         statusText.setTextSize(16);
         statusText.setTypeface(null, Typeface.BOLD);
-        statusText.setPadding(0, Home.dp(this, 16), 0, 0);
+        statusText.setPadding(0, Home.dp(this, 14), 0, 0);
         center.addView(statusText);
         root.addView(center, new FrameLayout.LayoutParams(-1, -1));
 
@@ -124,64 +181,88 @@ public class AdActivity extends Activity {
     }
 
     private void startUnityFlow() {
-        if (!UnityAds.isInitialized()) {
-            UnityAds.initialize(getApplicationContext(), GAME_ID, false, new IUnityAdsInitializationListener() {
-                @Override public void onInitializationComplete() {
-                    initialized = true;
-                    ui.post(() -> loadInterstitial());
-                }
-                @Override public void onInitializationFailed(UnityAds.UnityAdsInitializationError err, String msg) {
-                    ui.post(() -> startCountdownIfNeeded());
-                }
-            });
-            ui.postDelayed(() -> { if (!adShown) startCountdownIfNeeded(); }, 7000);
-        } else {
-            loadInterstitial();
+        ui.postDelayed(() -> {
+            if (!adOpened && !isFinishing()) startCountdownIfNeeded();
+        }, 6000);
+        try {
+            String cached = readyPlacement;
+            if (cached != null) {
+                readyPlacement = null;
+                showPlacement(cached, 0);
+                return;
+            }
+            if (UnityAds.isInitialized()) {
+                initialized = true;
+                loadPlacement(0);
+            } else {
+                UnityAds.initialize(getApplicationContext(), GAME_ID, false, new IUnityAdsInitializationListener() {
+                    @Override public void onInitializationComplete() {
+                        initializing = false;
+                        initialized = true;
+                        ui.post(() -> loadPlacement(0));
+                    }
+                    @Override public void onInitializationFailed(UnityAds.UnityAdsInitializationError err, String msg) {
+                        initializing = false;
+                        Log.w(TAG, "Unity init failed: " + err + " - " + msg);
+                        ui.post(() -> startCountdownIfNeeded());
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "startUnityFlow error", t);
+            startCountdownIfNeeded();
         }
     }
 
-    private void loadInterstitial() {
+    private void loadPlacement(int idx) {
         if (isFinishing() || adblockDetected || adShown) return;
-        UnityAds.load(INTERSTITIAL, new IUnityAdsLoadListener() {
-            @Override public void onUnityAdsAdLoaded(String id) {
-                ui.post(() -> showPlacement(INTERSTITIAL, true));
-            }
-            @Override public void onUnityAdsFailedToLoad(String id, UnityAds.UnityAdsLoadError err, String msg) {
-                ui.post(() -> loadRewardedFallback());
-            }
-        });
+        if (idx >= PLACEMENTS.length) {
+            startCountdownIfNeeded();
+            return;
+        }
+        String p = PLACEMENTS[idx];
+        try {
+            UnityAds.load(p, new IUnityAdsLoadListener() {
+                @Override public void onUnityAdsAdLoaded(String id) {
+                    ui.post(() -> showPlacement(id, idx));
+                }
+                @Override public void onUnityAdsFailedToLoad(String id, UnityAds.UnityAdsLoadError err, String msg) {
+                    Log.w(TAG, "Unity load failed (" + id + "): " + err + " - " + msg);
+                    ui.post(() -> loadPlacement(idx + 1));
+                }
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "Unity load error", t);
+            startCountdownIfNeeded();
+        }
     }
 
-    private void loadRewardedFallback() {
-        if (isFinishing() || adblockDetected || adShown) return;
-        UnityAds.load(REWARDED, new IUnityAdsLoadListener() {
-            @Override public void onUnityAdsAdLoaded(String id) {
-                ui.post(() -> showPlacement(REWARDED, false));
-            }
-            @Override public void onUnityAdsFailedToLoad(String id, UnityAds.UnityAdsLoadError err, String msg) {
-                ui.post(() -> startCountdownIfNeeded());
-            }
-        });
-    }
-
-    private void showPlacement(String placement, boolean fallbackToRewarded) {
+    private void showPlacement(String placement, int idx) {
         if (isFinishing() || adblockDetected || adShown) return;
         adShown = true;
-        startCountdownIfNeeded();
-        UnityAds.show(this, placement, new UnityAdsShowOptions(), new IUnityAdsShowListener() {
-            @Override public void onUnityAdsShowFailure(String id, UnityAds.UnityAdsShowError err, String msg) {
-                ui.post(() -> {
-                    adShown = false;
-                    if (fallbackToRewarded) loadRewardedFallback();
-                    else startCountdownIfNeeded();
-                });
-            }
-            @Override public void onUnityAdsShowStart(String id) { ui.post(() -> startCountdownIfNeeded()); }
-            @Override public void onUnityAdsShowClick(String id) { }
-            @Override public void onUnityAdsShowComplete(String id, UnityAds.UnityAdsShowCompletionState state) {
-                ui.post(() -> goNext());
-            }
-        });
+        try {
+            UnityAds.show(this, placement, new UnityAdsShowOptions(), new IUnityAdsShowListener() {
+                @Override public void onUnityAdsShowFailure(String id, UnityAds.UnityAdsShowError err, String msg) {
+                    Log.w(TAG, "Unity show failed (" + id + "): " + err + " - " + msg);
+                    ui.post(() -> {
+                        adShown = false;
+                        loadPlacement(idx + 1);
+                    });
+                }
+                @Override public void onUnityAdsShowStart(String id) {
+                    adOpened = true;
+                }
+                @Override public void onUnityAdsShowClick(String id) { }
+                @Override public void onUnityAdsShowComplete(String id, UnityAds.UnityAdsShowCompletionState state) {
+                    preloadNext(0);
+                    ui.post(() -> goNext());
+                }
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "Unity show error", t);
+            adShown = false;
+            startCountdownIfNeeded();
+        }
     }
 
     private final Runnable tick = new Runnable() {
@@ -251,7 +332,7 @@ public class AdActivity extends Activity {
                     blockOverlay.setVisibility(View.GONE);
                     skipBtn.setVisibility(View.VISIBLE);
                     countdownStarted = false;
-                    timeLeft = 10;
+                    timeLeft = 5;
                     adShown = false;
                     startUnityFlow();
                 }
@@ -264,13 +345,22 @@ public class AdActivity extends Activity {
         if (navigated || adblockDetected || isFinishing()) return;
         navigated = true;
         ui.removeCallbacksAndMessages(null);
-        Intent next = getIntent().getParcelableExtra("next");
-        if (next != null) startActivity(next);
+        try {
+            Intent next = getIntent().getParcelableExtra("next");
+            if (next != null) startActivity(next);
+        } catch (Throwable t) {
+            Log.e(TAG, "goNext error", t);
+        }
         finish();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        if (adOpened && !navigated && !adblockDetected) {
+            preloadNext(0);
+            ui.postDelayed(this::goNext, 800);
+            return;
+        }
         ui.removeCallbacks(adblockWatch);
         ui.postDelayed(adblockWatch, 4000);
     }
