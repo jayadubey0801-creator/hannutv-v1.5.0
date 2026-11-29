@@ -1557,8 +1557,8 @@ final class StreamPreloader {
             } catch (Throwable ignored) { }
             exo.setTrackSelectionParameters(exo.getTrackSelectionParameters().buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                 .setPreferredAudioLanguages(PlayerActivity.audioLanguages())
-                .setExceedAudioConstraintsIfNecessary(true)
                 .setMaxVideoSize(Integer.MAX_VALUE, PlayerActivity.maxHeight(App.app)).build());
             exo.setVolume(0f);
 

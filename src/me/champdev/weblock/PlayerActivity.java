@@ -1365,7 +1365,8 @@ public class PlayerActivity extends Activity {
         // the Audio button (a dub the stream offers), else the device's; "Original" keeps whatever the stream marks as its default.
         // Quality: Auto stops at what this device plays smoothly (maxHeight); a quality picked by hand is not limited
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            .setPreferredAudioLanguages(audioLanguages()).setExceedAudioConstraintsIfNecessary(true)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setPreferredAudioLanguages(audioLanguages())
             .setMaxVideoSize(Integer.MAX_VALUE, maxHeight(this)).build());
         player.addAnalyticsListener(stats);
         player.addListener(new Player.Listener() {
