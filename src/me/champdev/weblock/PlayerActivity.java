@@ -1186,7 +1186,7 @@ public class PlayerActivity extends Activity {
         if (video <= 1 && !pageQualitiesMap.isEmpty()) {
             show(chipQuality, true, App.t(R.string.player_quality_now, pq.isEmpty() ? (h.isEmpty() ? App.t(R.string.player_auto) : h) : pq));
         } else show(chipQuality, video > 1, App.t(R.string.player_quality_now, manual ? h : h.isEmpty() ? App.t(R.string.player_auto) : App.t(R.string.player_auto_quality, h)));
-        show(chipAudio, audio > 1, App.t(R.string.player_audio_now, audioNow));
+        show(chipAudio, audio > 1 || subDub().size() >= 2, App.t(R.string.player_audio_now, audioNow.isEmpty() ? subDubNow() : audioNow));
         boolean subsOn = textNow != null;
         String off = App.t(R.string.player_off);
         show(chipSubs, text > 0 || canSearchSubs(), App.t(R.string.player_subs_now, subsOn ? textNow : off));
@@ -1316,9 +1316,9 @@ public class PlayerActivity extends Activity {
         });
         DataSource.Factory data = new androidx.media3.datasource.DefaultDataSource.Factory(this, web);   // downloaded subtitles are local files
 
-        // IPTV passes its own media type ("" = let ExoPlayer read it off the URL); pages hand over HLS, DASH or a live FLV
-        String mime = getIntent().hasExtra("mime") ? getIntent().getStringExtra("mime") : getIntent().getBooleanExtra("dash", false) ? MimeTypes.APPLICATION_MPD
-            : Sniffer.path(url).endsWith(".flv") ? MimeTypes.VIDEO_FLV : MimeTypes.APPLICATION_M3U8;
+        // IPTV passes its own media type ("" = let ExoPlayer read it off the URL); GhostFlix streams detect HLS/DASH/MP4/MKV/WebM/FLV cleanly!
+        String mime = getIntent().hasExtra("mime") ? getIntent().getStringExtra("mime")
+            : StreamPreloader.resolveExoMime(url, getIntent().getBooleanExtra("dash", false), getIntent().getStringExtra("streamMime"));
         MediaItem.Builder item = mediaItem = new MediaItem.Builder().setUri(url);
         if (!mime.isEmpty()) item.setMimeType(mime);
         List<MediaItem.SubtitleConfiguration> subs = subList = new ArrayList<>();
@@ -1365,7 +1365,8 @@ public class PlayerActivity extends Activity {
         // the Audio button (a dub the stream offers), else the device's; "Original" keeps whatever the stream marks as its default.
         // Quality: Auto stops at what this device plays smoothly (maxHeight); a quality picked by hand is not limited
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            .setPreferredAudioLanguages(audioLanguages()).setMaxVideoSize(Integer.MAX_VALUE, maxHeight(this)).build());
+            .setPreferredAudioLanguages(audioLanguages()).setExceedAudioConstraintsIfNecessary(true)
+            .setMaxVideoSize(Integer.MAX_VALUE, maxHeight(this)).build());
         player.addAnalyticsListener(stats);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int s) {
@@ -2166,7 +2167,8 @@ public class PlayerActivity extends Activity {
      */
     void showConfirm(String base, Downloads.Plan plan, String custom) {
         if (isFinishing()) return;
-        String name = custom != null ? custom : Downloads.fileBase(base, plan.height);
+        String rawName = custom != null ? custom : Downloads.fileBase(base, plan.height);
+        String name = rawName == null ? "HANNUTV" : rawName.replaceAll("(?i)anantplay(?:er)?", "HANNUTV");
         Runnable[] edits = {
             () -> Subs.pickName(this, name, n -> showConfirm(base, plan, n)),
             () -> Subs.pickFolder(this, () -> showConfirm(base, plan, custom))};
@@ -2882,6 +2884,14 @@ public class PlayerActivity extends Activity {
             refreshChips();
             renderPortraitServers();
         });
+        StreamPreloader.setMasterUpgradeListener(upRes -> {
+            if (isFinishing() || upRes == null) return;
+            if (player != null) {
+                carryMs = player.getCurrentPosition();
+                carryAt = SystemClock.elapsedRealtime();
+            }
+            adoptHotResult(upRes);
+        });
         StreamPreloader.HotResult ready = StreamPreloader.claimReadyResult();
         if (ready != null) {
             adoptHotResult(ready);
@@ -2919,6 +2929,7 @@ public class PlayerActivity extends Activity {
         Intent in = getIntent();
         in.putExtra("url", res.url);
         in.putExtra("dash", res.dash);
+        in.putExtra("streamMime", res.streamMime);
         in.putExtra("headers", res.headersJson);
         in.putStringArrayListExtra("subs", res.subs);
         in.putExtra("site", res.siteName);
@@ -2953,7 +2964,6 @@ public class PlayerActivity extends Activity {
 
             player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true);
-            player.setAudioSessionId(((AudioManager) getSystemService(AUDIO_SERVICE)).generateAudioSessionId());
             player.setVolume(1f);
             applyBoost(false);
 
@@ -4281,6 +4291,7 @@ public class PlayerActivity extends Activity {
         scrobble("stop");
         if (getIntent().hasExtra("mime")) Iptv.saveHealth();
         StreamPreloader.setPageMenusListener(null);
+        StreamPreloader.setMasterUpgradeListener(null);
         StreamPreloader.setStatusListener(null);
         StreamPreloader.attachReadyCallback(null);
         StreamPreloader.detachHost(preloaderHost);

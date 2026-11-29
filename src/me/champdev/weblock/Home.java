@@ -3256,7 +3256,7 @@ public class Home extends Activity {
         col.addView(h);
     }
 
-    /** Once, after an update from AnantPlay: the new name, and where the sites and channels went. */
+    /** Once, after an update: the new name, and where the sites and channels went. */
     void sourcesNotice() {
         if (!App.prefs.getBoolean("sourcesNotice", false)) return;
         App.prefs.edit().putBoolean("sourcesNotice", false).apply();

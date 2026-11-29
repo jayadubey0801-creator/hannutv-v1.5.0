@@ -79,13 +79,164 @@ import java.util.Map;
  */
 final class StreamPreloader {
     private static final String TAG = "StreamPreloader";
-    private static final long AUTO_SERVER_TIMEOUT_MS = 10000L;
-    private static final long AUTO_SEARCH_TIMEOUT_MS = 12500L;
-    private static final long MANUAL_SERVER_TIMEOUT_MS = 24000L;
-    private static final long MANUAL_SEARCH_TIMEOUT_MS = 26000L;
-    private static final long PAGE_CLICK_TIMEOUT_MS = 16000L;
-    private static final long EXO_STALL_TIMEOUT_MS = 8500L;
+    private static final long AUTO_SERVER_TIMEOUT_MS = 13500L;
+    private static final long AUTO_SEARCH_TIMEOUT_MS = 15000L;
+    private static final long MANUAL_SERVER_TIMEOUT_MS = 28000L;
+    private static final long MANUAL_SEARCH_TIMEOUT_MS = 30000L;
+    private static final long PAGE_CLICK_TIMEOUT_MS = 18000L;
+    private static final long EXO_STALL_TIMEOUT_MS = 9500L;
     private static final int MAX_AUTO_SERVERS = 14;
+
+    /** Only block pure pop-under/ad-network hosts in hidden extraction WebView (NEVER block embed player CDNs/workers!). */
+    private static final String[] PURE_AD_HOSTS = {
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.",
+        "popads.net", "popcash.net", "exoclick.com", "juicyads.com", "propellerads.com",
+        "hilltopads.net", "admaven.com", "monetag.com", "adsterra.com", "highrevenueformat.com",
+        "highperformanceformat.com", "effectivegatecpm.com", "profitableratecpm.com",
+        "topcreativeformat.com", "bancadeltempoidea.org", "omg10.com", "histats.com",
+        "mc.yandex.ru", "googletagmanager.com", "google-analytics.com", "facebook.net"
+    };
+
+    private static boolean isPureAdHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        for (String bad : PURE_AD_HOSTS) {
+            if (h.equals(bad) || h.endsWith("." + bad) || h.contains(bad)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Deep Document-Start Hook (injected into ALL frames including cross-origin GhostFlix embed iframes!):
+     * 1. Inspects fetch() & XHR responses for #EXTM3U / <MPD and tags MULTI-AUDIO MASTER (prio 100) vs MASTER (85) vs VARIANT (30)
+     *    so video-only 720p sub-playlists NEVER overwrite the multi-audio Master Playlist (fixes VidRift no-audio & missing dubs!).
+     * 2. Hooks URL.createObjectURL(Blob) to capture JS-synthesized Blob HLS master playlists (unlocks Alpha/Mega/Orion/VidStuck/Cinezo!).
+     * 3. Monitors <video>/<source> for direct MP4/MKV/WebM streams.
+     * 4. Provides __hgKickPlay() to safely click player-overlay play buttons inside embed iframes (never navbar links!).
+     */
+    private static final String GHOST_HOOK_JS =
+        "(function(){if(window.__hgHooked)return;window.__hgHooked=1;"
+        + "var abs=function(u){try{return new URL(u,location.href).href;}catch(e){return '';}};"
+        + "var classify=function(t){"
+        + "  if(!t||t.length<7)return null;"
+        + "  var s=t.trimStart();"
+        + "  if(s.indexOf('#EXTM3U')===0){"
+        + "    var hasVar=s.indexOf('#EXT-X-STREAM-INF')>=0;"
+        + "    var hasAud=s.indexOf('#EXT-X-MEDIA')>=0 && s.indexOf('TYPE=AUDIO')>=0;"
+        + "    var p=hasVar?(hasAud?100:85):(hasAud?90:30);"
+        + "    return {m:'hls',p:p};"
+        + "  }"
+        + "  if(s.indexOf('<MPD')>=0){return {m:'dash',p:92};}"
+        + "  return null;"
+        + "};"
+        + "var report=function(u,m,p){"
+        + "  try{if(window.AnantPlay&&AnantPlay.ghostStream&&u&&/^https?:\\/\\//i.test(u)){"
+        + "    AnantPlay.ghostStream(u,m,p,location.href,location.origin);"
+        + "  }}catch(e){}"
+        + "};"
+        + "var reportBlob=function(txt,p){"
+        + "  try{if(window.AnantPlay&&AnantPlay.ghostBlobM3u8&&txt){"
+        + "    AnantPlay.ghostBlobM3u8(txt,p,location.href,location.origin);"
+        + "  }}catch(e){}"
+        + "};"
+        + "try{"
+        + "  var oFetch=window.fetch;"
+        + "  if(oFetch){"
+        + "    window.fetch=function(input,init){"
+        + "      var reqUrl=(typeof input==='string')?input:(input&&input.url?input.url:'');"
+        + "      var pr=oFetch.apply(this,arguments);"
+        + "      pr.then(function(res){"
+        + "        try{"
+        + "          var fu=(res&&res.url)?res.url:abs(reqUrl);"
+        + "          var ct=((res&&res.headers&&res.headers.get('content-type'))||'').toLowerCase();"
+        + "          if(ct.indexOf('video/')===0 && ct.indexOf('mp2t')<0){"
+        + "            if(fu&&!/\\.(ts|m4s)(\\?|$)/i.test(fu))report(fu,ct.indexOf('mp4')>=0?'mp4':'',45);"
+        + "            return;"
+        + "          }"
+        + "          var maybe=(ct.indexOf('mpegurl')>=0||ct.indexOf('dash')>=0||ct.indexOf('xml')>=0||ct.indexOf('text')>=0||ct.indexOf('octet')>=0||ct===''||/m3u8|mpd|master|playlist|manifest|stream/i.test(fu));"
+        + "          if(!maybe||!res.clone)return;"
+        + "          res.clone().text().then(function(txt){"
+        + "            if(!txt||txt.length>1500000)return;"
+        + "            var c=classify(txt);"
+        + "            if(c)report(fu,c.m,c.p);"
+        + "          }).catch(function(){});"
+        + "        }catch(e){}"
+        + "      }).catch(function(){});"
+        + "      return pr;"
+        + "    };"
+        + "  }"
+        + "}catch(e){}"
+        + "try{"
+        + "  var oOpen=XMLHttpRequest.prototype.open,oSend=XMLHttpRequest.prototype.send;"
+        + "  XMLHttpRequest.prototype.open=function(m,u){this.__hgU=abs(u);return oOpen.apply(this,arguments);};"
+        + "  XMLHttpRequest.prototype.send=function(){"
+        + "    this.addEventListener('load',function(){"
+        + "      try{"
+        + "        if(this.responseType&&this.responseType!==''&&this.responseType!=='text')return;"
+        + "        var txt=this.responseText;"
+        + "        if(!txt||txt.length>1500000)return;"
+        + "        var c=classify(txt);"
+        + "        if(c)report(this.responseURL||this.__hgU,c.m,c.p);"
+        + "      }catch(e){}"
+        + "    });"
+        + "    return oSend.apply(this,arguments);"
+        + "  };"
+        + "}catch(e){}"
+        + "try{"
+        + "  var oObj=URL.createObjectURL;"
+        + "  if(oObj){"
+        + "    URL.createObjectURL=function(obj){"
+        + "      try{"
+        + "        if(obj&&typeof obj.size==='number'&&obj.size>20&&obj.size<1500000&&typeof obj.text==='function'){"
+        + "          obj.text().then(function(txt){"
+        + "            var c=classify(txt);"
+        + "            if(c&&c.m==='hls')reportBlob(txt,c.p>=100?95:(c.p>=85?82:28));"
+        + "          }).catch(function(){});"
+        + "        }"
+        + "      }catch(e){}"
+        + "      return oObj.apply(this,arguments);"
+        + "    };"
+        + "  }"
+        + "}catch(e){}"
+        + "try{"
+        + "  var checkMedia=function(el){"
+        + "    try{"
+        + "      var s=el.currentSrc||el.src||'';"
+        + "      if(!s){var so=el.querySelector('source[src]');if(so)s=so.src||'';}"
+        + "      if(s&&/^https?:\\/\\//i.test(s)){"
+        + "        if(/\\.m3u8(\\?|$)/i.test(s))report(s,'hls',60);"
+        + "        else if(/\\.mpd(\\?|$)/i.test(s))report(s,'dash',88);"
+        + "        else if(/\\.(mp4|m4v|mkv|webm)(\\?|$)/i.test(s))report(s,'mp4',48);"
+        + "      }"
+        + "    }catch(e){}"
+        + "  };"
+        + "  var oPlay=HTMLMediaElement.prototype.play;"
+        + "  if(oPlay){"
+        + "    HTMLMediaElement.prototype.play=function(){checkMedia(this);return oPlay.apply(this,arguments);};"
+        + "  }"
+        + "  setInterval(function(){"
+        + "    try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++)checkMedia(vs[i]);}catch(e){}"
+        + "  },1200);"
+        + "}catch(e){}"
+        + "window.__hgKickPlay=function(){"
+        + "  try{"
+        + "    var vs=document.querySelectorAll('video');"
+        + "    for(var i=0;i<vs.length;i++){try{vs[i].muted=true;vs[i].play().catch(function(){});}catch(e){}}"
+        + "    if(window!==window.top){"
+        + "      var sels='.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,[data-plyr=\"play\"],[aria-label=\"Play\" i],[class*=\"play-btn\" i],[class*=\"playButton\" i]';"
+        + "      var btns=document.querySelectorAll(sels);"
+        + "      for(var j=0;j<btns.length;j++){"
+        + "        var b=btns[j];if(b.tagName==='A')continue;"
+        + "        var r=b.getBoundingClientRect();"
+        + "        if(r.width>=24&&r.height>=24&&r.top>40&&r.bottom<window.innerHeight-20){try{b.click();}catch(e){}}"
+        + "      }"
+        + "    }"
+        + "  }catch(e){}"
+        + "};"
+        + "window.addEventListener('message',function(ev){"
+        + "  try{if(ev.data&&ev.data.fp==='hgplay')window.__hgKickPlay();}catch(e){}"
+        + "});"
+        + "})();";
 
     interface StatusListener {
         void onStatus(String message, boolean ready);
@@ -96,9 +247,31 @@ final class StreamPreloader {
         void onAllFailed(String message);
     }
 
+    interface MasterUpgradeListener {
+        void onMasterUpgrade(HotResult result);
+    }
+
+    private static final class StreamCand {
+        final String url;
+        final String mime;   // "hls" | "dash" | "mp4" | "flv" | ""
+        final int priority;
+        final String referer;
+        final String origin;
+        final Map<String, String> headers;
+        StreamCand(String url, String mime, int priority, String referer, String origin, Map<String, String> headers) {
+            this.url = url;
+            this.mime = mime == null ? "" : mime;
+            this.priority = priority;
+            this.referer = referer;
+            this.origin = origin;
+            this.headers = headers == null ? Collections.emptyMap() : new HashMap<>(headers);
+        }
+    }
+
     static final class HotResult {
         final String url;
         final boolean dash;
+        final String streamMime;
         final String headersJson;
         final ArrayList<String> subs;
         final String siteName;
@@ -119,12 +292,13 @@ final class StreamPreloader {
         long hotResumeMs;
         boolean playerReady;
 
-        HotResult(String url, boolean dash, String headersJson, ArrayList<String> subs,
+        HotResult(String url, boolean dash, String streamMime, String headersJson, ArrayList<String> subs,
                   String siteName, String siteUrl, String pageTitle, String pageUrl, String poster,
                   int serverNumber, String ghostServerKey, String ghostServerName,
                   Map<String, String[]> ps, Map<String, String[]> pq, Map<String, String[]> pa) {
             this.url = url;
             this.dash = dash;
+            this.streamMime = streamMime == null ? "" : streamMime;
             this.headersJson = headersJson;
             this.subs = subs;
             this.siteName = siteName;
@@ -190,6 +364,11 @@ final class StreamPreloader {
     private static StatusListener statusListener;
     private static ReadyCallback readyCallback;
     private static Runnable pageMenusListener;
+    private static MasterUpgradeListener masterUpgradeListener;
+    private static volatile StreamCand bestCand;
+    private static volatile int deliveredPriority = 0;
+    private static volatile boolean deliveredForSession = false;
+    private static int blobSeq = 0;
 
     private static Runnable serverTimeoutTask;
     private static Runnable warmPauseTask;
@@ -327,6 +506,10 @@ final class StreamPreloader {
 
     static void setPageMenusListener(Runnable r) {
         pageMenusListener = r;
+    }
+
+    static void setMasterUpgradeListener(MasterUpgradeListener l) {
+        masterUpgradeListener = l;
     }
 
     static void setStatusListener(StatusListener l) {
@@ -552,6 +735,9 @@ final class StreamPreloader {
         serversGen = 0;
         qualitiesGen = 0;
         scanDone = false;
+        bestCand = null;
+        deliveredPriority = 0;
+        deliveredForSession = false;
         curPageUrl = "";
         curPageTitle = "";
         audioTriedAt = "";
@@ -643,12 +829,30 @@ final class StreamPreloader {
 
     private static void scheduleTimeout(final int gen, long ms) {
         cancelServerTimeout();
+        final boolean canFlipHalfway = !autoFailover && !retriedWarpFlip && Warp.state == Warp.State.ON && ms >= 20000L;
+        final long wait = canFlipHalfway ? (ms / 2) : ms;
         serverTimeoutTask = () -> {
             if (gen != sessionGen || !running || readyResult != null) return;
-            Log.w(TAG, "Server " + curServerNum + " timed out (" + ms + "ms)");
+            if (canFlipHalfway && !retriedWarpFlip && headless != null && bestCand == null && (sniffer == null || !sniffer.has())) {
+                retriedWarpFlip = true;
+                curUsingWarp = !curUsingWarp;
+                String nm = curSite != null ? curSite.name : "Server";
+                Log.i(TAG, "GhostFlix [" + nm + "] slow -> retrying with WARP=" + curUsingWarp);
+                emitStatus("Retrying " + nm + (curUsingWarp ? " (WARP)..." : " (Direct)..."), false);
+                final WebView wv = headless;
+                final String reloadUrl = !curPageUrl.isEmpty() ? curPageUrl : (curSite != null ? curSite.url : Sites.GHOSTFLIX_URL);
+                Warp.route(curUsingWarp, () -> {
+                    if (gen == sessionGen && wv == headless && running) {
+                        wv.loadUrl(reloadUrl);
+                        scheduleTimeout(gen, ms - wait);
+                    }
+                });
+                return;
+            }
+            Log.w(TAG, "Server " + curServerNum + " timed out (" + wait + "ms)");
             tryNextServer(gen);
         };
-        main.postDelayed(serverTimeoutTask, ms);
+        main.postDelayed(serverTimeoutTask, wait);
     }
 
     private static void loadInHeadless(final int gen, final TargetServer site, final ResolvedTarget rt) {
@@ -663,8 +867,9 @@ final class StreamPreloader {
                 },
                 () -> {
                     if (gen != sessionGen || holdForEpisode || !running) return;
-                    // Brief 450ms window for frame.js to report in-page quality/audio menus; all 14 GhostFlix servers are already direct URLs!
-                    if (scanDone) {
+                    // Wait up to 950ms if we haven't captured a Master Playlist (prio >= 80) yet so multi-audio Master beats video-only 720p variant!
+                    StreamCand bc = bestCand;
+                    if (bc != null && bc.priority >= 80) {
                         onStreamCaptured(gen);
                     } else {
                         cancelHandoffWait();
@@ -673,7 +878,7 @@ final class StreamPreloader {
                             handoffWaiting = false;
                             if (gen == sessionGen && running && !holdForEpisode) onStreamCaptured(gen);
                         };
-                        main.postDelayed(handoffTask, 450L);
+                        main.postDelayed(handoffTask, 950L);
                     }
                 }
             );
@@ -717,8 +922,8 @@ final class StreamPreloader {
             // Register bridge BEFORE document-start frame.js (exact WebActivity order!)
             wv.addJavascriptInterface(new HeadlessBridge(gen, localSniffer), "AnantPlay");
 
-            try { frameHook = "window.__apLate=" + Sites.lateHosts() + ";" + Sites.readAll(App.app.getAssets().open("frame.js")); }
-            catch (IOException ignored) { }
+            try { frameHook = GHOST_HOOK_JS + "\nwindow.__apLate=" + Sites.lateHosts() + ";" + Sites.readAll(App.app.getAssets().open("frame.js")); }
+            catch (IOException ignored) { frameHook = GHOST_HOOK_JS; }
             if (frameHook != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 WebViewCompat.addDocumentStartJavaScript(wv, frameHook, Collections.singleton("*"));
             }
@@ -807,12 +1012,32 @@ final class StreamPreloader {
                 @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                     if (gen != sessionGen) return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                     String u = r.getUrl().toString();
-                    localSniffer.request(u, r.getRequestHeaders());
-                    // ONLY block known 3rd-party AdBlock hosts — NEVER block site assets, redirected site host, CSS, or images!
+                    Map<String, String> hdrs = r.getRequestHeaders();
+                    String lowU = u.toLowerCase(Locale.ROOT);
+                    // NEVER feed audio-only or subtitle playlists as main video!
+                    boolean audioOnlyUrl = lowU.contains("/audio") || lowU.contains("audio_") || lowU.contains("tracks-a") || lowU.contains("_audio") || lowU.contains("only-audio");
+                    if (!audioOnlyUrl) {
+                        localSniffer.request(u, hdrs);
+                        String path = Sniffer.path(u).toLowerCase(Locale.ROOT);
+                        String ref = WebActivity.header(hdrs, "Referer");
+                        String orig = WebActivity.header(hdrs, "Origin");
+                        if (path.endsWith(".m3u8") || path.endsWith(".m3u") || lowU.contains(".m3u8?")) {
+                            boolean isVariant = lowU.contains("720p") || lowU.contains("1080p") || lowU.contains("480p") || lowU.contains("360p")
+                                || lowU.contains("tracks-v") || lowU.contains("video_") || lowU.contains("/video/") || lowU.contains("chunklist");
+                            boolean isMaster = !isVariant && (lowU.contains("master") || lowU.contains("playlist") || lowU.contains("manifest") || lowU.contains("index"));
+                            int prio = isMaster ? 72 : (isVariant ? 25 : 55);
+                            considerCandidate(gen, new StreamCand(u, "hls", prio, ref, orig, hdrs));
+                        } else if (path.endsWith(".mpd") || lowU.contains(".mpd?")) {
+                            considerCandidate(gen, new StreamCand(u, "dash", 90, ref, orig, hdrs));
+                        } else if (path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".mkv") || path.endsWith(".webm")) {
+                            if (!lowU.contains("preview") && !lowU.contains("trailer") && !lowU.contains("intro") && !lowU.contains("ad")) {
+                                considerCandidate(gen, new StreamCand(u, "mp4", 44, ref, orig, hdrs));
+                            }
+                        }
+                    }
+                    // In hidden headless extraction WebView, ONLY block pure ad/popunder networks so ALL 14 GhostFlix embed servers load cleanly!
                     String host = r.getUrl().getHost();
-                    if (host == null || r.isForMainFrame() || !AdBlock.enabled() || !AdBlock.blocked(host)
-                        || WebActivity.sameSite("https://" + host, site.url)
-                        || (!curPageUrl.isEmpty() && WebActivity.sameSite("https://" + host, curPageUrl))) {
+                    if (host == null || r.isForMainFrame() || !isPureAdHost(host)) {
                         return null;
                     }
                     return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
@@ -954,11 +1179,14 @@ final class StreamPreloader {
         final String safePlayJs =
             "(function(){try{"
             + "postMessage({fp:'play'},'*');"
+            + "postMessage({fp:'hgplay'},'*');"
+            + "var fs=document.querySelectorAll('iframe');"
+            + "for(var f=0;f<fs.length;f++){try{fs[f].contentWindow.postMessage({fp:'play'},'*');fs[f].contentWindow.postMessage({fp:'hgplay'},'*');}catch(e){}}"
             + "var vids=document.querySelectorAll('video');"
             + "for(var i=0;i<vids.length;i++){try{vids[i].muted=true;vids[i].play().catch(function(){});}catch(e){}}"
             + "}catch(e){}})()";
 
-        for (long d : new long[]{800, 2200, 4500, 7500, 11500, 16000}) {
+        for (long d : new long[]{700, 1900, 3800, 6500, 10000, 14500}) {
             main.postDelayed(() -> {
                 if (gen != sessionGen || myKick != kickGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
                 try {
@@ -971,7 +1199,7 @@ final class StreamPreloader {
         }
 
         // Precision player-only tap fallback (NEVER taps navbar, menus, or random page coordinates!)
-        for (long tapAt : new long[]{4800, 10200}) {
+        for (long tapAt : new long[]{2600, 5800, 9800}) {
             main.postDelayed(() -> {
                 if (gen != sessionGen || myKick != kickGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
                 tapLargestPlayerFrame(gen, myKick, v);
@@ -1068,36 +1296,145 @@ final class StreamPreloader {
         } catch (Throwable ignored) { }
     }
 
+    /** Records a stream candidate; higher priority (e.g. Multi-Audio Master HLS=100) ALWAYS wins & NEVER gets overwritten by a 720p video-only variant! */
+    private static void considerCandidate(final int gen, final StreamCand cand) {
+        if (gen != sessionGen || cand == null || cand.url == null || cand.url.isEmpty()) return;
+        main.post(() -> {
+            if (gen != sessionGen) return;
+            StreamCand prev = bestCand;
+            boolean isUpgrade = prev == null || cand.priority > prev.priority
+                || (cand.priority == prev.priority && prev.url.startsWith("file://") && cand.url.startsWith("http"));
+            if (!isUpgrade) return;
+            bestCand = cand;
+            Log.i(TAG, "Candidate accepted [prio=" + cand.priority + ", mime=" + cand.mime + "]: " + cand.url);
+
+            // If we already handed off a lower-priority variant (e.g. video-only 720p) and the REAL Multi-Audio Master arrived slightly later, hot-upgrade PlayerActivity!
+            if (deliveredForSession && !running && cand.priority >= 80 && cand.priority > deliveredPriority) {
+                HotResult up = buildHotResultFrom(cand);
+                if (up != null) {
+                    deliveredPriority = cand.priority;
+                    if (readyResult != null) {
+                        releaseHotPlayer(readyResult);
+                        readyResult = up;
+                        prewarmExoPlayer(gen, up);
+                    } else if (masterUpgradeListener != null) {
+                        Log.i(TAG, "Upgrading active player to Multi-Audio Master Playlist!");
+                        masterUpgradeListener.onMasterUpgrade(up);
+                    }
+                }
+                return;
+            }
+
+            if (!running || holdForEpisode || readyResult != null) return;
+            if (cand.priority >= 80) {
+                cancelHandoffWait();
+                onStreamCaptured(gen);
+            } else if (!handoffWaiting) {
+                handoffWaiting = true;
+                handoffTask = () -> {
+                    handoffWaiting = false;
+                    if (gen == sessionGen && running && !holdForEpisode && readyResult == null) onStreamCaptured(gen);
+                };
+                main.postDelayed(handoffTask, 950L);
+            }
+        });
+    }
+
+    /** Materializes a JS-created Blob #EXTM3U playlist into a local cache file with absolute URLs so ExoPlayer plays it natively! */
+    private static String materializeBlobM3u8(int gen, String text, String basePageUrl) {
+        if (App.app == null || text == null || !text.trim().startsWith("#EXTM3U")) return null;
+        try {
+            java.net.URI baseUri = (basePageUrl != null && basePageUrl.startsWith("http")) ? new java.net.URI(basePageUrl) : null;
+            StringBuilder out = new StringBuilder(text.length() + 512);
+            java.util.regex.Pattern uriAttr = java.util.regex.Pattern.compile("URI=\"([^\"]+)\"");
+            for (String rawLine : text.split("\\r?\\n")) {
+                String line = rawLine.trim();
+                if (line.isEmpty()) continue;
+                if (line.startsWith("#")) {
+                    if (baseUri != null && line.contains("URI=\"")) {
+                        java.util.regex.Matcher m = uriAttr.matcher(line);
+                        StringBuffer sb = new StringBuffer();
+                        while (m.find()) {
+                            String u = m.group(1);
+                            if (u != null && !u.startsWith("http://") && !u.startsWith("https://") && !u.startsWith("data:")) {
+                                try { u = baseUri.resolve(u).toString(); } catch (Throwable ignored) { }
+                            }
+                            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement("URI=\"" + u + "\""));
+                        }
+                        m.appendTail(sb);
+                        line = sb.toString();
+                    }
+                    out.append(line).append('\n');
+                } else {
+                    if (baseUri != null && !line.startsWith("http://") && !line.startsWith("https://")) {
+                        try { line = baseUri.resolve(line).toString(); } catch (Throwable ignored) { }
+                    }
+                    out.append(line).append('\n');
+                }
+            }
+            java.io.File f = new java.io.File(App.app.getCacheDir(), "ghost_master_" + gen + "_" + (++blobSeq) + ".m3u8");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                fos.write(out.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            return Uri.fromFile(f).toString();
+        } catch (Throwable t) {
+            Log.w(TAG, "materializeBlobM3u8 failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static HotResult buildHotResultFrom(StreamCand cand) {
+        if (cand == null || cand.url == null || cand.url.isEmpty()) return null;
+        Map<String, String> hd = new HashMap<>();
+        String ua = headless != null ? headless.getSettings().getUserAgentString() : AdWebHelper.cleanChromeUa(null);
+        hd.put("User-Agent", ua);
+        String ref = cand.referer;
+        if (ref == null || ref.isEmpty()) ref = WebActivity.header(cand.headers, "Referer");
+        String origin = cand.origin;
+        if (origin == null || origin.isEmpty()) origin = WebActivity.header(cand.headers, "Origin");
+        if (ref == null || ref.isEmpty()) ref = !curPageUrl.isEmpty() ? curPageUrl : (curSite != null ? curSite.url : null);
+        if (ref != null && ref.startsWith("http")) hd.put("Referer", ref);
+        if ((origin == null || origin.isEmpty()) && ref != null && ref.startsWith("http") && cand.url.startsWith("http")
+            && !WebActivity.originOf(ref).equals(WebActivity.originOf(cand.url))) {
+            origin = WebActivity.originOf(ref);
+        }
+        if (origin != null && origin.startsWith("http")) hd.put("Origin", origin);
+
+        String gKey = curSite != null ? curSite.ghostKey : "";
+        String gName = curSite != null ? curSite.name : "Direct";
+        boolean isDash = "dash".equals(cand.mime) || Sniffer.path(cand.url).toLowerCase(Locale.ROOT).endsWith(".mpd");
+        ArrayList<String> subs = sniffer != null ? new ArrayList<>(sniffer.subtitles()) : new ArrayList<>();
+        return new HotResult(
+            cand.url, isDash, cand.mime, new JSONObject(hd).toString(), subs,
+            "GhostFlix",
+            Sites.GHOSTFLIX_URL,
+            curPageTitle, curPageUrl, curPoster, curServerNum, gKey, gName,
+            pServers, pQualities, pAudios
+        );
+    }
+
     private static void onStreamCaptured(final int gen) {
-        if (gen != sessionGen || sniffer == null || !running || readyResult != null) return;
-        Sniffer.Hit h = sniffer.lastSeen();
-        if (h == null || h.url == null || h.url.isEmpty()) return;
-        sniffer.handedOff(h);
+        if (gen != sessionGen || !running || readyResult != null) return;
+        StreamCand chosen = bestCand;
+        Sniffer.Hit h = sniffer != null ? sniffer.lastSeen() : null;
+        if (chosen == null && h != null && h.url != null && !h.url.isEmpty()) {
+            String low = h.url.toLowerCase(Locale.ROOT);
+            String m = h.dash ? "dash" : (Sniffer.path(low).endsWith(".mp4") ? "mp4" : Sniffer.path(low).endsWith(".flv") ? "flv" : "hls");
+            chosen = new StreamCand(h.url, m, h.dash ? 88 : 40, WebActivity.header(h.headers, "Referer"), WebActivity.header(h.headers, "Origin"), h.headers);
+        }
+        if (chosen == null || chosen.url == null || chosen.url.isEmpty()) return;
+        if (sniffer != null && h != null) sniffer.handedOff(h);
+        deliveredForSession = true;
+        deliveredPriority = chosen.priority;
         kickGen++;
         cancelServerTimeout();
         cancelHandoffWait();
 
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
 
-        Map<String, String> hd = new HashMap<>();
-        String ua = headless != null ? headless.getSettings().getUserAgentString() : AdWebHelper.cleanChromeUa(null);
-        hd.put("User-Agent", ua);
-        String ref = WebActivity.header(h.headers, "Referer");
-        String origin = WebActivity.header(h.headers, "Origin");
-        if (ref == null) ref = !curPageUrl.isEmpty() ? curPageUrl : (curSite != null ? curSite.url : null);
-        if (ref != null) hd.put("Referer", ref);
-        if (origin == null && ref != null && !WebActivity.originOf(ref).equals(WebActivity.originOf(h.url))) origin = WebActivity.originOf(ref);
-        if (origin != null) hd.put("Origin", origin);
-
-        String gKey = curSite != null ? curSite.ghostKey : "";
         String gName = curSite != null ? curSite.name : "Direct";
-        HotResult res = new HotResult(
-            h.url, h.dash, new JSONObject(hd).toString(), new ArrayList<>(sniffer.subtitles()),
-            "GhostFlix",
-            Sites.GHOSTFLIX_URL,
-            curPageTitle, curPageUrl, curPoster, curServerNum, gKey, gName,
-            pServers, pQualities, pAudios
-        );
+        HotResult res = buildHotResultFrom(chosen);
+        if (res == null) return;
 
         for (Map.Entry<String, String[]> e : pServers.entrySet()) {
             if (e.getValue() != null && !e.getValue()[1].isEmpty()) triedSubKeys.add(e.getKey());
@@ -1108,11 +1445,11 @@ final class StreamPreloader {
             try {
                 headless.evaluateJavascript("postMessage({fp:'pause',hold:1},'*');document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.muted=true;}catch(e){}});", null);
             } catch (Throwable ignored) { }
-            if (pServers.isEmpty()) {
+            if (deliveredPriority < 70 || pServers.isEmpty()) {
                 scanGen++;
                 try { headless.evaluateJavascript("postMessage({fp:'servers',gen:" + scanGen + "},'*')", null); } catch (Throwable ignored) { }
                 delayedPauseTask = () -> { if (gen == sessionGen && !running) pauseHeadlessQuietly(); };
-                main.postDelayed(delayedPauseTask, 1500L);
+                main.postDelayed(delayedPauseTask, 2200L);
             } else {
                 pauseHeadlessQuietly();
             }
@@ -1133,6 +1470,19 @@ final class StreamPreloader {
         running = false;
         emitStatus("Buffering " + gName + "...", false);
         prewarmExoPlayer(gen, res);
+    }
+
+    /** Smart MIME resolver: NEVER forces APPLICATION_M3U8 on MP4/MKV/WebM direct video streams! */
+    static String resolveExoMime(String url, boolean dash, String hint) {
+        if (dash || "dash".equalsIgnoreCase(hint)) return MimeTypes.APPLICATION_MPD;
+        String p = Sniffer.path(url == null ? "" : url).toLowerCase(Locale.ROOT);
+        if (p.endsWith(".mpd")) return MimeTypes.APPLICATION_MPD;
+        if (p.endsWith(".flv") || "flv".equalsIgnoreCase(hint)) return MimeTypes.VIDEO_FLV;
+        if (p.endsWith(".mp4") || p.endsWith(".m4v") || "mp4".equalsIgnoreCase(hint)) return MimeTypes.VIDEO_MP4;
+        if (p.endsWith(".webm")) return MimeTypes.VIDEO_WEBM;
+        if (p.endsWith(".mkv")) return MimeTypes.VIDEO_MATROSKA;
+        if ("hls".equalsIgnoreCase(hint) || p.endsWith(".m3u8") || p.endsWith(".m3u")) return MimeTypes.APPLICATION_M3U8;
+        return "";
     }
 
     /** Pre-buffers ExoPlayer silently during the 15s Ad: plays ~1 second muted to warm buffer, then pauses ready for 0.1s instant start! */
@@ -1165,8 +1515,7 @@ final class StreamPreloader {
             });
             DataSource.Factory data = new DefaultDataSource.Factory(App.app, web);
 
-            String mime = res.dash ? MimeTypes.APPLICATION_MPD
-                : Sniffer.path(res.url).endsWith(".flv") ? MimeTypes.VIDEO_FLV : MimeTypes.APPLICATION_M3U8;
+            String mime = resolveExoMime(res.url, res.dash, res.streamMime);
             MediaItem.Builder item = new MediaItem.Builder().setUri(res.url);
             if (!mime.isEmpty()) item.setMimeType(mime);
             List<MediaItem.SubtitleConfiguration> subs = new ArrayList<>();
@@ -1202,9 +1551,14 @@ final class StreamPreloader {
                 .build();
 
             exo.setSeekParameters(SeekParameters.CLOSEST_SYNC);
+            try {
+                android.media.AudioManager am = (android.media.AudioManager) App.app.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) exo.setAudioSessionId(am.generateAudioSessionId());
+            } catch (Throwable ignored) { }
             exo.setTrackSelectionParameters(exo.getTrackSelectionParameters().buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .setPreferredAudioLanguages(PlayerActivity.audioLanguages())
+                .setExceedAudioConstraintsIfNecessary(true)
                 .setMaxVideoSize(Integer.MAX_VALUE, PlayerActivity.maxHeight(App.app)).build());
             exo.setVolume(0f);
 
@@ -1389,6 +1743,9 @@ final class StreamPreloader {
         pServers.clear();
         pQualities.clear();
         pAudios.clear();
+        bestCand = null;
+        deliveredPriority = 0;
+        deliveredForSession = false;
         running = false;
         failedAll = false;
         lastStatus = "";
@@ -1396,6 +1753,7 @@ final class StreamPreloader {
             readyCallback = null;
             statusListener = null;
             pageMenusListener = null;
+            masterUpgradeListener = null;
         }
     }
 
@@ -1405,11 +1763,38 @@ final class StreamPreloader {
         HeadlessBridge(int gen, Sniffer s) { this.gen = gen; this.s = s; }
 
         @JavascriptInterface public void stream(String url, boolean dash, String referer, String origin) {
-            if (gen != sessionGen) return;
+            if (gen != sessionGen || url == null || url.isEmpty()) return;
+            String low = url.toLowerCase(Locale.ROOT);
+            if (low.contains("/audio") || low.contains("audio_") || low.contains("tracks-a") || low.contains("only-audio")) return;
             Map<String, String> h = new HashMap<>();
             if (referer != null && !referer.isEmpty()) h.put("Referer", referer);
             if (origin != null && !origin.isEmpty()) h.put("Origin", origin);
             s.manifest(url, dash, h);
+            boolean isVariant = low.contains("720p") || low.contains("1080p") || low.contains("480p") || low.contains("360p") || low.contains("tracks-v") || low.contains("chunklist");
+            int prio = dash ? 90 : (isVariant ? 25 : 58);
+            considerCandidate(gen, new StreamCand(url, dash ? "dash" : "hls", prio, referer, origin, h));
+        }
+
+        @JavascriptInterface public void ghostStream(String url, String mime, int priority, String referer, String origin) {
+            if (gen != sessionGen || url == null || !url.startsWith("http")) return;
+            Map<String, String> h = new HashMap<>();
+            if (referer != null && !referer.isEmpty()) h.put("Referer", referer);
+            if (origin != null && !origin.isEmpty()) h.put("Origin", origin);
+            considerCandidate(gen, new StreamCand(url, mime, priority, referer, origin, h));
+        }
+
+        @JavascriptInterface public void ghostBlobM3u8(String text, int priority, String pageUrl, String origin) {
+            if (gen != sessionGen || text == null || text.isEmpty()) return;
+            App.io.execute(() -> {
+                if (gen != sessionGen) return;
+                String fileUrl = materializeBlobM3u8(gen, text, pageUrl);
+                if (fileUrl != null) {
+                    Map<String, String> h = new HashMap<>();
+                    if (pageUrl != null && pageUrl.startsWith("http")) h.put("Referer", pageUrl);
+                    if (origin != null && origin.startsWith("http")) h.put("Origin", origin);
+                    considerCandidate(gen, new StreamCand(fileUrl, "hls", priority, pageUrl, origin, h));
+                }
+            });
         }
 
         @JavascriptInterface public void servers(String json, int g) {

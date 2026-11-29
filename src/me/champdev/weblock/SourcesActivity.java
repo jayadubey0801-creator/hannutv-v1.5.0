@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Settings, Sources: AnantPlay's index is always offered, added only on request, plus any index added by link. An added index lists
+ * Settings, Sources: The default index is always offered, added only on request, plus any index added by link. An added index lists
  * its sources, each with its own Add; only added sources are downloaded. 18+ ones show once 18+ is switched on.
  */
 public class SourcesActivity extends Home {
