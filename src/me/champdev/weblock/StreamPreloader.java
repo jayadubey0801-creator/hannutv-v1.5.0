@@ -68,9 +68,9 @@ import java.util.Map;
  */
 final class StreamPreloader {
     private static final String TAG = "StreamPreloader";
-    private static final long SERVER_TIMEOUT_MS = 6000L;
-    private static final long SEARCH_SERVER_TIMEOUT_MS = 9500L;
-    private static final int MAX_AUTO_SERVERS = 5;
+    private static final long SERVER_TIMEOUT_MS = 4500L;
+    private static final long SEARCH_SERVER_TIMEOUT_MS = 7000L;
+    private static final int MAX_AUTO_SERVERS = 10;
 
     interface StatusListener {
         void onStatus(String message, boolean ready);
@@ -154,6 +154,7 @@ final class StreamPreloader {
 
     private static Runnable serverTimeoutTask;
     private static Runnable warmPauseTask;
+    private static Runnable exoStallTimeoutTask;
 
     /** Ultra-fast ExoPlayer LoadControl tuned for instant 0.35s playback start & smooth 1Gbps-feel seeking. */
     static DefaultLoadControl fastLoadControl() {
@@ -208,6 +209,7 @@ final class StreamPreloader {
         if (r != null) {
             running = false;
             if (warmPauseTask != null) { main.removeCallbacks(warmPauseTask); warmPauseTask = null; }
+            cancelExoStallTimeout();
         }
         return r;
     }
@@ -279,16 +281,22 @@ final class StreamPreloader {
         if (row != null) for (Sites.Site s : row) if (!Sites.has(all, s.url) && all.size() < 30) all.add(s);
         all = Home.swapFirstTwo(all);
 
-        // 1. Put the requested/chosen server first
-        int startIdx = -1;
-        for (int i = 0; i < all.size(); i++) {
-            if (all.get(i).url.equals(wantSiteUrl)) { startIdx = i; break; }
+        // 1. ALWAYS start from Server 1 by default (unless user explicitly tapped a specific server card!)
+        boolean forceS1 = explicitFirst == null && in.getBooleanExtra("forceServer1", false);
+        int startIdx = forceS1 ? 0 : -1;
+        if (startIdx < 0) {
+            for (int i = 0; i < all.size(); i++) {
+                if (all.get(i).url.equals(wantSiteUrl)) { startIdx = i; break; }
+            }
         }
         if (explicitFirst != null) {
             queue.add(new TargetServer(explicitFirst.name, explicitFirst.url, explicitNum > 0 ? explicitNum : (startIdx >= 0 ? startIdx + 1 : 1)));
-        } else if (startIdx >= 0) {
+        } else if (startIdx >= 0 && startIdx < all.size()) {
             Sites.Site s0 = all.get(startIdx);
             queue.add(new TargetServer(s0.name, s0.url, startIdx + 1));
+        } else if (!all.isEmpty()) {
+            Sites.Site s0 = all.get(0);
+            queue.add(new TargetServer(s0.name, s0.url, 1));
         } else if (wantSiteUrl != null && wantSiteUrl.startsWith("http")) {
             queue.add(new TargetServer(String.valueOf(in.getStringExtra("site")), wantSiteUrl, 1));
         }
@@ -414,7 +422,7 @@ final class StreamPreloader {
             // Ensure WARP routes movie servers cleanly (while Adsterra hosts stay bypassed!)
             if (Warp.state == Warp.State.ON) {
                 boolean bypass = Warp.bypassed(WebActivity.siteOf(String.valueOf(Uri.parse(site.url).getHost())));
-                Warp.route(!bypass);
+                if (Warp.direct != bypass) Warp.route(!bypass);
             }
 
             final Sniffer localSniffer = sniffer = new Sniffer(
@@ -487,6 +495,13 @@ final class StreamPreloader {
                     if (gen != sessionGen || v != headless) return;
                     curPageUrl = u;
                     curPageTitle = String.valueOf(v.getTitle());
+                    String lowT = curPageTitle.toLowerCase(Locale.ROOT);
+                    if (lowT.startsWith("attention required") || lowT.startsWith("just a moment")
+                        || lowT.contains("404 not found") || lowT.contains("403 forbidden") || lowT.contains("access denied")) {
+                        Log.w(TAG, "Server " + curServerNum + " blocked/404 (" + curPageTitle + ") -> instant auto-switch!");
+                        tryNextServer(gen);
+                        return;
+                    }
                     if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         v.evaluateJavascript(frameHook, null);
                     }
@@ -579,11 +594,7 @@ final class StreamPreloader {
             pServers, pQualities, pAudios
         );
 
-        // Remember this working server for future clicks!
-        if (curSite != null && baseIntent != null) {
-            boolean isAnime = baseIntent.getBooleanExtra("anime", false);
-            App.prefs.edit().putString(isAnime ? "watchsite:anime" : "watchsite", curSite.url).apply();
-        }
+        // Keep default launch always starting from Server 1 on every new movie (no sticky old server override)
 
         // Destroy headless WebView immediately to free 100% CPU/RAM
         destroyHeadless();
@@ -699,6 +710,7 @@ final class StreamPreloader {
                     if (gen != sessionGen || readyResult != res) return;
                     if (s == Player.STATE_READY && !warmed) {
                         warmed = true;
+                        cancelExoStallTimeout();
                         res.playerReady = true;
                         emitStatus("Movie Ready! (Server " + res.serverNumber + ")", true);
                         // Let it play silently for ~900ms to decode first keyframes & fill buffer, then PAUSE at startPos!
@@ -726,6 +738,18 @@ final class StreamPreloader {
             else exo.setMediaItem(item.build());
             exo.prepare();
             exo.play();
+
+            // If captured stream stalls in buffering > 5.0s without decoding frames -> kill & auto-switch to next server!
+            cancelExoStallTimeout();
+            exoStallTimeoutTask = () -> {
+                if (gen != sessionGen || readyResult != res || res.playerReady) return;
+                Log.w(TAG, "Server " + res.serverNumber + " stream stalled in buffering -> auto-switching to next server!");
+                releaseHotPlayer(res);
+                readyResult = null;
+                running = true;
+                tryNextServer(gen);
+            };
+            main.postDelayed(exoStallTimeoutTask, 5000L);
         } catch (Throwable t) {
             Log.w(TAG, "prewarmExoPlayer skipped: " + t.getMessage());
             emitStatus("Movie Ready! (Server " + res.serverNumber + ")", true);
@@ -750,6 +774,10 @@ final class StreamPreloader {
         lastStatus = msg;
         StatusListener l = statusListener;
         if (l != null) main.post(() -> l.onStatus(msg, ready));
+    }
+
+    private static void cancelExoStallTimeout() {
+        if (exoStallTimeoutTask != null) { main.removeCallbacks(exoStallTimeoutTask); exoStallTimeoutTask = null; }
     }
 
     private static void cancelServerTimeout() {

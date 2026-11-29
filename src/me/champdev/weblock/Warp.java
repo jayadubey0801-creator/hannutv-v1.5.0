@@ -178,7 +178,7 @@ final class Warp {
             .addBypassRule("172.16.0.0/12").addBypassRule("192.168.0.0/16").addBypassRule("169.254.0.0/16").addBypassRule("*.local")
             .addBypassRule("*highrevenueformat.com").addBypassRule("*bancadeltempoidea.org").addBypassRule("*highperformanceformat.com")
             .addBypassRule("*topcreativeformat.com").addBypassRule("*effectivegatecpm.com")
-            .addBypassRule("*profitableratecpm.com").addBypassRule("*adsterra.com")
+            .addBypassRule("*profitableratecpm.com").addBypassRule("*adsterra.com").addBypassRule("*omg10.com")
             .addBypassRule("*hannutv.blogspot.com").addBypassRule("*asiafilm.org").addBypassRule("*auctionr.org");
         try {
             for (String sl : HannuConfig.smartlinks()) {

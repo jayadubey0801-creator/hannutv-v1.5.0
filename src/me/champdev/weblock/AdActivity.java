@@ -277,7 +277,7 @@ public class AdActivity extends Activity {
                     if (!isFinishing() && !navigated && !adblockDetected) {
                         StreamPreloader.startForWebIntent(this, nextCheck);
                     }
-                }, 900L);
+                }, 250L);
             }
         } catch (Throwable t) {
             Log.e(TAG, "AdActivity onCreate error", t);

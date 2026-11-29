@@ -336,7 +336,7 @@ public class Home extends Activity {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFY);
     }
 
-    /** Opens a shared HANNUTV movie/series link directly inside the app (hannutv://open?... or https://hannutv.blogspot.com/?hannu_play=1...). */
+    /** Opens a shared HANNUTV movie/series link directly inside the app (hannutv://... or https://hannutv.blogspot.com/?hannu_play=1...). */
     void handleDeepLink(Intent intent) {
         if (intent == null) return;
         Uri data = intent.getData();
@@ -352,13 +352,14 @@ public class Home extends Activity {
         String type = data.getQueryParameter("type");
         String name = data.getQueryParameter("name");
         int s = 0, e = 0;
-        try { if (data.getQueryParameter("s") != null) s = Integer.parseInt(data.getQueryParameter("s")); } catch (Exception ignored) { }
-        try { if (data.getQueryParameter("e") != null) e = Integer.parseInt(data.getQueryParameter("e")); } catch (Exception ignored) { }
+        try { String ss = data.getQueryParameter("s"); if (ss != null && !ss.isEmpty()) s = Integer.parseInt(ss.trim()); } catch (Exception ignored) { }
+        try { String es = data.getQueryParameter("e"); if (es != null && !es.isEmpty()) e = Integer.parseInt(es.trim()); } catch (Exception ignored) { }
         if ((id == null || id.isEmpty()) && (tmdb == null || tmdb.isEmpty()) && (name == null || name.isEmpty())) return;
 
         intent.setData(null);   // consume once so rotation doesn't re-trigger
+        // Launch a clean fresh TitleActivity (never reuse an old movie's TitleActivity!) with autoPlay=true -> starts on Server 1!
         Intent open = new Intent(this, TitleActivity.class)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("id", id != null && !id.isEmpty() ? id : (tmdb != null ? "tmdb:" + tmdb : ""))
             .putExtra("tmdb", tmdb != null ? tmdb : "")
             .putExtra("type", ("tv".equalsIgnoreCase(type) || "series".equalsIgnoreCase(type)) ? "series" : "movie")

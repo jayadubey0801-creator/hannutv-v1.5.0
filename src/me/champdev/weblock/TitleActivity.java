@@ -38,6 +38,9 @@ public class TitleActivity extends Home {
         super.onCreate(state);
         // Fetch Cinemeta details + TMDB Cast/Metadata in parallel!
         App.io.execute(() -> {
+            if (options().isEmpty()) {
+                try { Sources.migrate(); } catch (Throwable ignored) { }
+            }
             if (t.id != null && t.id.startsWith("tt")) Catalog.fill(t);
             runOnUiThread(() -> {
                 if (isFinishing()) return;
@@ -418,26 +421,18 @@ public class TitleActivity extends Home {
         return swapFirstTwo(out);
     }
 
-    /** The site picked last time for this kind (anime keeps its own), else the new Server 1. */
+    /** ALWAYS starts from Server 1 by default on every movie/series; auto-switches during the 15s Ad if needed. */
     Sites.Site chosen() {
-        if (!App.prefs.getBoolean("server12Swapped", false)) {
-            App.prefs.edit().putBoolean("server12Swapped", true).remove("watchsite").remove("watchsite:anime").apply();
-        }
         List<Sites.Site> options = options();
-        String url = App.prefs.getString(siteKey(), "");
-        for (Sites.Site s : options) if (s.url.equals(url)) return s;
         return options.isEmpty() ? null : options.get(0);
     }
 
-    String siteKey() {
-        return t.anime ? "watchsite:anime" : "watchsite";
-    }
-
-    /** Tapping ANY server card saves it and ALWAYS launches the 15-second ad before playing in stealth mode. */
+    /** Tapping a specific server card starts on that server (and still auto-switches during the 15s Ad if it fails). */
     @Override void openSite(Sites.Site s) {
-        App.prefs.edit().putString(siteKey(), s.url).apply();
+        if (s == null) return;
         pickedUrl = s.url;
-        watchWithAd(null);
+        adShownThisTitle = false;
+        watchOnSite(s, null);
     }
 
     String pickedUrl;
@@ -459,7 +454,10 @@ public class TitleActivity extends Home {
     }
 
     void watch(Catalog.Episode e) {
-        Sites.Site s = chosen();
+        watchOnSite(chosen(), e);
+    }
+
+    void watchOnSite(Sites.Site s, Catalog.Episode e) {
         if (s == null) {
             if (Sources.added(Sources.SITES).isEmpty()) openSources();
             toast(App.t(Sources.added(Sources.SITES).isEmpty() ? R.string.sources_none : R.string.title_no_site_toast));
@@ -473,6 +471,7 @@ public class TitleActivity extends Home {
                 if (at != null ? x.season == at[0] && x.number == at[1] : e == null || x.season < e.season || (x.season == e.season && x.number < e.number)) e = x;
         }
         android.content.Intent next = withTitle(titleIntent(s))
+            .putExtra("forceServer1", s == chosen())
             .putExtra("season", e == null ? 0 : e.season)
             .putExtra("episode", e == null ? 0 : e.number);
         boolean adsOn = getIntent().getBooleanExtra("adsEnabled", true) && HannuConfig.adsEnabled();

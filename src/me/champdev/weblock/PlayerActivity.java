@@ -3785,7 +3785,7 @@ public class PlayerActivity extends Activity {
     void switchToSiteServer(Sites.Site s, int serverNum) {
         if (s == null || isFinishing()) return;
         boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime);
-        App.prefs.edit().putString(isAnime ? "watchsite:anime" : "watchsite", s.url).apply();
+        // Manual switch applies to current title only; next movie always starts fresh from Server 1!
         if (player != null && !serverFailedMode) {
             carryMs = player.getCurrentPosition();
             carryAt = SystemClock.elapsedRealtime();
