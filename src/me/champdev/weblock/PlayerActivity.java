@@ -825,6 +825,27 @@ public class PlayerActivity extends Activity {
         }
 
         masterRoot.addView(outerRoot, new FrameLayout.LayoutParams(-1, -1));
+        if (!App.tv) {
+            outerRoot.setOnApplyWindowInsetsListener((v, in) -> {
+                if (isPortraitShell()) {
+                    int l, t, r, b;
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        android.graphics.Insets bars = in.getInsets(
+                            android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                        l = bars.left; t = bars.top; r = bars.right; b = bars.bottom;
+                    } else {
+                        l = in.getSystemWindowInsetLeft();
+                        t = in.getSystemWindowInsetTop();
+                        r = in.getSystemWindowInsetRight();
+                        b = in.getSystemWindowInsetBottom();
+                    }
+                    outerRoot.setPadding(l, t, r, b);
+                } else {
+                    outerRoot.setPadding(0, 0, 0, 0);
+                }
+                return in;
+            });
+        }
         setContentView(masterRoot);
         applyPlayerLayoutMode();
     }
@@ -3206,6 +3227,7 @@ public class PlayerActivity extends Activity {
             outerRoot.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
+        outerRoot.requestApplyInsets();
         videoRoot.requestApplyInsets();
     }
 

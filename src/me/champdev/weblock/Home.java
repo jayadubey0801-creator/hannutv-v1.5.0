@@ -632,6 +632,24 @@ public class Home extends Activity {
             root.addView(line, new LinearLayout.LayoutParams(-1, 1));
             root.addView(tabBar);
             getWindow().setNavigationBarColor(NAV);
+            // Android 15+ (targetSdk 35) forces edge-to-edge: pad below status bar/cutout & extend tabBar behind gesture nav bar
+            root.setOnApplyWindowInsetsListener((v, in) -> {
+                int l, t, r, b;
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars = in.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                    l = bars.left; t = bars.top; r = bars.right; b = bars.bottom;
+                } else {
+                    l = in.getSystemWindowInsetLeft();
+                    t = in.getSystemWindowInsetTop();
+                    r = in.getSystemWindowInsetRight();
+                    b = in.getSystemWindowInsetBottom();
+                }
+                root.setPadding(l, t, r, 0);
+                tabBar.setPadding(0, 0, 0, b);
+                return in;
+            });
+            root.requestApplyInsets();
         }
         styleTabs();
         return root;
@@ -1297,7 +1315,7 @@ public class Home extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(BG);
-        bar.setPadding(dp(10), 0, dp(4), dp(8));   // the status bar above already leaves room; below, a gap before the page starts
+        bar.setPadding(dp(10), dp(4), dp(4), dp(8));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_logo);
         LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(dp(28), dp(28));

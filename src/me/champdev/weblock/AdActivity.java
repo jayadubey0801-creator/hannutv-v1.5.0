@@ -51,8 +51,8 @@ public class AdActivity extends Activity {
 
     // <-- Paste your Active Smartlink_1 and Smartlink_2 URLs here (from Adsterra COPY LINK) -->
     static final String[] SMARTLINKS = {
-        "https://asiafilm.org/4/cd38115c48f65acb2f111de1cdc402e5",
-        "https://asiafilm.org/4/4d454525b12b624de4c11ab30df727f9"
+        "PASTE_YOUR_SMARTLINK_1_URL_HERE",
+        "PASTE_YOUR_SMARTLINK_2_URL_HERE"
     };
 
     private static int nextLinkIdx = 0;
@@ -569,6 +569,24 @@ public class AdActivity extends Activity {
         blockOverlay = blocked;
         root.addView(blocked, new FrameLayout.LayoutParams(-1, -1));
 
+        if (!App.tv) {
+            root.setOnApplyWindowInsetsListener((v, in) -> {
+                int l, t, r, b;
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars = in.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                    l = bars.left; t = bars.top; r = bars.right; b = bars.bottom;
+                } else {
+                    l = in.getSystemWindowInsetLeft();
+                    t = in.getSystemWindowInsetTop();
+                    r = in.getSystemWindowInsetRight();
+                    b = in.getSystemWindowInsetBottom();
+                }
+                root.setPadding(l, t, r, b);
+                return in;
+            });
+            root.requestApplyInsets();
+        }
         setContentView(root);
     }
 

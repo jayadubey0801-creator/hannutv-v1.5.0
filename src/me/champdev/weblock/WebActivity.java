@@ -425,7 +425,25 @@ public class WebActivity extends Activity {
         if (stealthMode) {
             step("Connecting to HANNUTV Server...", null);
         }
-        if (!App.tv) addHomeButton(root);   // top right, where the player has it too; a TV has Menu, Back to home
+        if (!App.tv) {
+            addHomeButton(root);   // top right, where the player has it too; a TV has Menu, Back to home
+            root.setOnApplyWindowInsetsListener((v, in) -> {
+                int l, t, r, b;
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars = in.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                    l = bars.left; t = bars.top; r = bars.right; b = bars.bottom;
+                } else {
+                    l = in.getSystemWindowInsetLeft();
+                    t = in.getSystemWindowInsetTop();
+                    r = in.getSystemWindowInsetRight();
+                    b = in.getSystemWindowInsetBottom();
+                }
+                root.setPadding(l, t, r, b);
+                return in;
+            });
+            root.requestApplyInsets();
+        }
         setContentView(root);
         // 90/120 Hz phones would repaint an animated page twice as often for no visible gain: ask for 60 (less heat)
         android.view.WindowManager.LayoutParams wp = getWindow().getAttributes();
