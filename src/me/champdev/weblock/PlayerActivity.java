@@ -102,7 +102,7 @@ public class PlayerActivity extends Activity {
     LinearLayout portraitBody;
     ImageView portraitFsBtn;
     TextView pTitleView, pMetaView;
-    LinearLayout pActionRow, pDescHolder, pCastHolder, pServersHolder, pSiteServersHolder, pEpisodesHolder, pSuggestHolder;
+    LinearLayout pInnerServerPanel, pActionRow, pDescHolder, pCastHolder, pServersHolder, pSiteServersHolder, pEpisodesHolder, pSuggestHolder;
     LinearLayout pPillConnectTv, pPillWatchlist, pPillShare, pPillDownload, pPillSearch, pPillRotate, pPillQuality, pPillAudio, pPillDub, pPillSubs, pPillServers, pPillMore;
     LinearLayout changeServerOverlay, preloadWaitOverlay;
     TextView preloadWaitText;
@@ -1809,19 +1809,30 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    /** Shows ALL 14 GhostFlix servers in Landscape & Android TV menu (instant direct URL switch!). */
+    /** Shows Inner Sub-Servers inside the active server FIRST + ALL 14 GhostFlix Main Servers in Landscape & Android TV! */
     void pickServer() {
         if (getIntent().hasExtra("mime")) { say(App.t(R.string.player_no_servers)); return; }
-        String[] labels = new String[Sites.GHOST_SERVERS.length];
-        for (int i = 0; i < Sites.GHOST_SERVERS.length; i++) {
-            Sites.GhostServer gs = Sites.GHOST_SERVERS[i];
-            boolean isOn = gs.key.equalsIgnoreCase(activeGhostServerKey == null ? "" : activeGhostServerKey);
-            labels[i] = gs.name + (isOn ? "  \u2713" : "");
+        String curName = Sites.ghostServerName(activeGhostServerKey);
+        Map<String, String[]> inner = activePageServers();
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+
+        if (inner != null && !inner.isEmpty()) {
+            for (Map.Entry<String, String[]> e : inner.entrySet()) {
+                if (e.getValue() == null || e.getValue()[0].isEmpty()) continue;
+                String k = e.getKey(), lbl = e.getValue()[0];
+                boolean on = !e.getValue()[1].isEmpty();
+                labels.add(curName + " \u00B7 " + lbl + (on ? "  \u2713" : ""));
+                actions.add(() -> triggerPageOption(k, "s", lbl));
+            }
         }
-        sheet("All Servers (" + Sites.GHOST_SERVERS.length + ")", labels, (d, i) -> {
-            Sites.GhostServer picked = Sites.GHOST_SERVERS[i];
-            switchToGhostServer(picked.key, picked.name);
-        });
+        for (Sites.GhostServer gs : Sites.GHOST_SERVERS) {
+            boolean isOn = gs.key.equalsIgnoreCase(activeGhostServerKey == null ? "" : activeGhostServerKey);
+            labels.add("Main \u00B7 " + gs.name + (isOn ? "  \u2713" : ""));
+            actions.add(() -> switchToGhostServer(gs.key, gs.name));
+        }
+        sheet(inner != null && !inner.isEmpty() ? (curName + " Sub-Servers & All Servers") : ("All Servers (" + Sites.GHOST_SERVERS.length + ")"),
+            labels.toArray(new String[0]), (d, i) -> actions.get(i).run());
     }
 
     // Quality: the stream's own choices if it has several, else the page's quality list (a page that serves one playlist per quality)
@@ -2883,6 +2894,7 @@ public class PlayerActivity extends Activity {
         StreamPreloader.setPageMenusListener(() -> {
             if (isFinishing()) return;
             refreshChips();
+            renderPortraitInnerPanel();
             renderPortraitServers();
         });
         StreamPreloader.setMasterUpgradeListener(upRes -> {
@@ -3296,6 +3308,11 @@ public class PlayerActivity extends Activity {
         pMetaView.setPadding(0, dp(5), 0, dp(12));
         portraitBody.addView(pMetaView);
 
+        // 2.5 Inner Sub-Servers & Multi-Dub Panel for the Active Server (RIGHT ABOVE Connect TV / Share / Watchlist!)
+        pInnerServerPanel = new LinearLayout(this);
+        pInnerServerPanel.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.addView(pInnerServerPanel);
+
         // 3. Action Pill Row: Connect TV + Watchlist + Share + Download + Search + Quality + Audio + Sub/Dub + CC + Servers + Rotate + More
         HorizontalScrollView actScroll = new HorizontalScrollView(this);
         actScroll.setHorizontalScrollBarEnabled(false);
@@ -3376,6 +3393,7 @@ public class PlayerActivity extends Activity {
         pSuggestHolder.setOrientation(LinearLayout.VERTICAL);
         portraitBody.addView(pSuggestHolder);
 
+        renderPortraitInnerPanel();
         renderPortraitServers();
         renderPortraitSiteServers();
     }
@@ -3536,6 +3554,7 @@ public class PlayerActivity extends Activity {
         updatePill(pPillSubs, chipSubs != null && chipSubs.getVisibility() == View.VISIBLE, R.drawable.ic_p_subs,
             subs == null || subs.isEmpty() ? "Subtitles" : ("CC " + subs), subs != null ? Home.GREEN : Color.WHITE, 0xFF211D2B);
 
+        renderPortraitInnerPanel();
         renderPortraitServers();
         renderPortraitEpisodes();
     }
@@ -3797,6 +3816,261 @@ public class PlayerActivity extends Activity {
         pCastHolder.addView(HannuTmdb.buildCastStrip(this, tmdbDetails.cast, true));
     }
 
+    /**
+     * Deep Inner-Server & Universal Multi-Dub Panel placed RIGHT ABOVE Connect TV / Share / Add to Watchlist!
+     * Dynamically shows:
+     *   1. Inner Sub-Servers inside the currently active server (e.g. VidRift: Orion, Vela, Titan, Atlas, Lyra;
+     *      Hindi/ScreenScape: Sealx [Multi-Lang], Hindi Falcon 1080p, ALICE, MONGO, Elite [Hindi], Tamil, FOGS, ALS, 4K)
+     *   2. Multi-Dub & Audio Languages (BOTH 0ms ExoPlayer HLS/DASH audio tracks AND embed Audio/Source dubs like Orion · Hindi, Orion · Tamil!)
+     *   3. One-tap "Scan" button to re-probe inner embed popovers anytime!
+     */
+    void renderPortraitInnerPanel() {
+        if (pInnerServerPanel == null || getIntent().hasExtra("mime")) return;
+        pInnerServerPanel.removeAllViews();
+
+        String srvName = Sites.ghostServerName(activeGhostServerKey);
+        Map<String, String[]> innerServers = activePageServers();
+        Map<String, String[]> innerAudios = activePageAudios();
+        boolean scanning = StreamPreloader.isDeepScanning();
+
+        // Collect live ExoPlayer HLS/DASH audio tracks (instant 0ms switching!)
+        List<String> exoAudioLabels = new ArrayList<>();
+        List<Boolean> exoAudioSelected = new ArrayList<>();
+        List<Runnable> exoAudioActions = new ArrayList<>();
+        if (player != null) {
+            Tracks tracks = player.getCurrentTracks();
+            int n = 0;
+            for (Tracks.Group g : tracks.getGroups()) {
+                if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+                TrackGroup tg = g.getMediaTrackGroup();
+                for (int t = 0; t < g.length; t++) {
+                    if (!g.isTrackSupported(t)) continue;
+                    androidx.media3.common.Format f = g.getTrackFormat(t);
+                    final String lbl = labelOf(f, R.string.player_audio_n, ++n);
+                    final boolean sel = g.isTrackSelected(t);
+                    final TrackSelectionOverride ov = new TrackSelectionOverride(tg, t);
+                    final String langCode = f.language == null ? "" : f.language;
+                    exoAudioLabels.add(lbl);
+                    exoAudioSelected.add(sel);
+                    exoAudioActions.add(() -> {
+                        if (player == null) return;
+                        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .addOverride(ov).build());
+                        if (!langCode.isEmpty() && !langCode.equals("und")) {
+                            App.prefs.edit().putString("audioLang", langCode).apply();
+                        }
+                        say(lbl);
+                        refreshChips();
+                    });
+                }
+            }
+        }
+
+        boolean hasInnerServers = innerServers != null && !innerServers.isEmpty();
+        boolean hasPageAudios = innerAudios != null && !innerAudios.isEmpty();
+        boolean hasMultiExoAudio = exoAudioLabels.size() > 1;
+        boolean hasAnyAudio = hasMultiExoAudio || hasPageAudios;
+
+        // Compact sleek frosted glass card directly above Connect TV / Watchlist!
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable cbg = Home.rounded(0xCC161320, dp(14));
+        cbg.setStroke(dp(1), hasInnerServers || hasAnyAudio ? 0x386EE7A0 : 0x22FFFFFF);
+        card.setBackground(cbg);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.bottomMargin = dp(12);
+
+        // Header row: Green dot + "<Server> Inner Servers & Audio" + compact Refresh Scan chip
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        View dot = new View(this);
+        GradientDrawable dbg = new GradientDrawable();
+        dbg.setShape(GradientDrawable.OVAL);
+        dbg.setColor(scanning ? Home.AMBER : Home.GREEN);
+        dot.setBackground(dbg);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dlp.rightMargin = dp(7);
+        hdr.addView(dot, dlp);
+
+        int innerCount = hasInnerServers ? innerServers.size() : 0;
+        int dubCount = (hasMultiExoAudio ? exoAudioLabels.size() : 0) + (hasPageAudios ? innerAudios.size() : 0);
+        String titleStr = srvName + " Inner Sources";
+        if (innerCount > 0 && dubCount > 0) titleStr = srvName + " \u00B7 " + innerCount + " Servers \u00B7 " + dubCount + " Dubs";
+        else if (innerCount > 0) titleStr = srvName + " \u00B7 " + innerCount + " Inner Servers";
+        else if (dubCount > 0) titleStr = srvName + " \u00B7 " + dubCount + " Audio / Dubs";
+        else if (scanning) titleStr = "Scanning " + srvName + " servers & Hindi dubs...";
+
+        TextView ht = new TextView(this);
+        ht.setText(titleStr);
+        ht.setTextColor(Color.WHITE);
+        ht.setTextSize(12.5f);
+        ht.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        ht.setSingleLine();
+        ht.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        hdr.addView(ht, new LinearLayout.LayoutParams(0, -2, 1));
+
+        TextView scanBtn = new TextView(this);
+        scanBtn.setText(scanning ? "Scanning..." : "\u21BB Scan");
+        scanBtn.setTextColor(scanning ? Home.AMBER : 0xCCFFFFFF);
+        scanBtn.setTextSize(11);
+        scanBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        scanBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        scanBtn.setBackground(Home.rounded(0x22FFFFFF, dp(14)));
+        scanBtn.setOnClickListener(v -> {
+            say("Scanning " + srvName + " inner servers & dubs...");
+            StreamPreloader.rescanInnerMenus();
+            renderPortraitInnerPanel();
+        });
+        hdr.addView(scanBtn);
+        card.addView(hdr);
+
+        // Row 1: Inner Sub-Servers inside the Active Server (e.g. Orion, Vela, Titan, Atlas, Lyra / Sealx, ALICE, MONGO, Elite [Hindi], Tamil, FOGS, ALS, 4K)
+        if (hasInnerServers) {
+            TextView sl = new TextView(this);
+            sl.setText("Servers inside " + srvName);
+            sl.setTextColor(Home.MUTED);
+            sl.setTextSize(11);
+            sl.setPadding(dp(2), dp(8), 0, dp(5));
+            card.addView(sl);
+
+            HorizontalScrollView hs = new HorizontalScrollView(this);
+            hs.setHorizontalScrollBarEnabled(false);
+            LinearLayout row = new LinearLayout(this);
+            View[] activeRef = {null};
+            for (Map.Entry<String, String[]> e : innerServers.entrySet()) {
+                if (e.getValue() == null || e.getValue()[0].isEmpty()) continue;
+                String key = e.getKey(), lbl = e.getValue()[0];
+                boolean on = !e.getValue()[1].isEmpty();
+                boolean isHindi = lbl.toLowerCase(Locale.ROOT).contains("hindi");
+                TextView pill = new TextView(this);
+                pill.setText(on ? (lbl + "  \u2713") : lbl);
+                pill.setTextColor(on ? Color.BLACK : (isHindi ? Home.GREEN : Color.WHITE));
+                pill.setTextSize(12);
+                pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                pill.setPadding(dp(13), dp(7), dp(13), dp(7));
+                GradientDrawable pbg = Home.rounded(on ? Color.WHITE : (isHindi ? 0xFF192922 : 0xFF282431), dp(18));
+                if (!on && isHindi) pbg.setStroke(dp(1), 0x886EE7A0);
+                else if (!on) pbg.setStroke(dp(1), 0x22FFFFFF);
+                pill.setBackground(pbg);
+                pill.setOnClickListener(v -> triggerPageOption(key, "s", lbl));
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+                plp.rightMargin = dp(7);
+                row.addView(pill, plp);
+                if (on) activeRef[0] = pill;
+            }
+            hs.addView(row);
+            if (activeRef[0] != null) {
+                View ap = activeRef[0];
+                hs.post(() -> hs.smoothScrollTo(Math.max(0, ap.getLeft() - dp(20)), 0));
+            }
+            card.addView(hs);
+        }
+
+        // Row 2: Multi-Dub & Audio Languages (Instant 0ms ExoPlayer Audio Tracks + Embed Dub/Source Languages like Orion · Hindi, Orion · Tamil!)
+        if (hasAnyAudio) {
+            TextView al = new TextView(this);
+            al.setText("Audio & Multi-Dub Languages");
+            al.setTextColor(Home.GREEN);
+            al.setTextSize(11);
+            al.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            al.setPadding(dp(2), dp(8), 0, dp(5));
+            card.addView(al);
+
+            HorizontalScrollView hsA = new HorizontalScrollView(this);
+            hsA.setHorizontalScrollBarEnabled(false);
+            LinearLayout rowA = new LinearLayout(this);
+            java.util.Set<String> seenAudio = new java.util.HashSet<>();
+
+            // A) Instant 0ms HLS/DASH stream audio tracks
+            if (hasMultiExoAudio) {
+                for (int i = 0; i < exoAudioLabels.size(); i++) {
+                    String lbl = exoAudioLabels.get(i);
+                    boolean on = exoAudioSelected.get(i);
+                    Runnable act = exoAudioActions.get(i);
+                    seenAudio.add(lbl.toLowerCase(Locale.ROOT));
+                    TextView pill = new TextView(this);
+                    pill.setText(on ? (lbl + "  \u2713") : lbl);
+                    pill.setTextColor(on ? Color.WHITE : Home.GREEN);
+                    pill.setTextSize(12);
+                    pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    pill.setPadding(dp(13), dp(7), dp(13), dp(7));
+                    GradientDrawable pbg = Home.rounded(on ? 0xFF15803D : 0xFF172721, dp(18));
+                    pbg.setStroke(dp(1), on ? Home.GREEN : 0x666EE7A0);
+                    pill.setBackground(pbg);
+                    pill.setOnClickListener(v -> act.run());
+                    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+                    plp.rightMargin = dp(7);
+                    rowA.addView(pill, plp);
+                }
+            }
+
+            // B) Embed page Dub / Audio / Source options (e.g. Orion · Original, Orion · Hindi, Orion · Tamil, Hindi Falcon 1080p, Elite [Hindi], Tamil [Tamil])
+            if (hasPageAudios) {
+                for (Map.Entry<String, String[]> e : innerAudios.entrySet()) {
+                    if (e.getValue() == null || e.getValue()[0].isEmpty()) continue;
+                    String key = e.getKey(), lbl = e.getValue()[0];
+                    if (!seenAudio.add(lbl.toLowerCase(Locale.ROOT))) continue;
+                    boolean on = !e.getValue()[1].isEmpty();
+                    TextView pill = new TextView(this);
+                    pill.setText(on ? (lbl + "  \u2713") : lbl);
+                    pill.setTextColor(on ? Color.WHITE : Home.GREEN);
+                    pill.setTextSize(12);
+                    pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    pill.setPadding(dp(13), dp(7), dp(13), dp(7));
+                    GradientDrawable pbg = Home.rounded(on ? 0xFF15803D : 0xFF172721, dp(18));
+                    pbg.setStroke(dp(1), on ? Home.GREEN : 0x666EE7A0);
+                    pill.setBackground(pbg);
+                    pill.setOnClickListener(v -> switchSubDub(lbl, key));
+                    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+                    plp.rightMargin = dp(7);
+                    rowA.addView(pill, plp);
+                }
+            }
+
+            hsA.addView(rowA);
+            card.addView(hsA);
+        }
+
+        // Row 3: Quick Page Quality chips if embed provides selectable qualities (e.g. Auto, 480p, 720p, 1080p)
+        Map<String, String[]> innerQuals = activePageQualities();
+        if (innerQuals != null && innerQuals.size() >= 2) {
+            TextView ql = new TextView(this);
+            ql.setText("Quality (" + srvName + ")");
+            ql.setTextColor(Home.MUTED);
+            ql.setTextSize(11);
+            ql.setPadding(dp(2), dp(8), 0, dp(5));
+            card.addView(ql);
+
+            HorizontalScrollView hsQ = new HorizontalScrollView(this);
+            hsQ.setHorizontalScrollBarEnabled(false);
+            LinearLayout rowQ = new LinearLayout(this);
+            for (Map.Entry<String, String[]> e : byHeight(innerQuals).entrySet()) {
+                if (e.getValue() == null || e.getValue()[0].isEmpty()) continue;
+                String key = e.getKey(), lbl = e.getValue()[0];
+                boolean on = !e.getValue()[1].isEmpty();
+                TextView pill = new TextView(this);
+                pill.setText(on ? (lbl + "  \u2713") : lbl);
+                pill.setTextColor(on ? Color.BLACK : Color.WHITE);
+                pill.setTextSize(11.5f);
+                pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                pill.setPadding(dp(12), dp(6), dp(12), dp(6));
+                pill.setBackground(Home.rounded(on ? Color.WHITE : 0xFF282431, dp(16)));
+                pill.setOnClickListener(v -> triggerPageOption(key, "q", lbl));
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+                plp.rightMargin = dp(6);
+                rowQ.addView(pill, plp);
+            }
+            hsQ.addView(rowQ);
+            card.addView(hsQ);
+        }
+
+        pInnerServerPanel.addView(card, clp);
+    }
+
     /** EXACT Flutter-Style "All Servers" card showing ALL 14 GhostFlix servers directly (Direct, Nflix, Premium, Mega, Alpha, Orion, VidRift, VidStuck, VidQueen, Vidly, Hindi, Cinezo, Hindi 2, Flix)! */
     void renderPortraitServers() {
         if (pServersHolder == null || getIntent().hasExtra("mime")) return;
@@ -3937,6 +4211,7 @@ public class PlayerActivity extends Activity {
         if (pe != null) { meta.putExtra("season", pe[0]); meta.putExtra("episode", pe[1]); }
 
         showPreloadWaitOverlay("Switching to " + name + "...");
+        renderPortraitInnerPanel();
         renderPortraitServers();
 
         StreamPreloader.attachHost(preloaderHost);
