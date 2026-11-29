@@ -36,13 +36,13 @@ final class Sites {
 
     /** ALL 14 exact GhostFlix servers (Direct + Embed dropdown servers) — ZERO other external sites! */
     static final GhostServer[] GHOST_SERVERS = {
+        new GhostServer("vidrift", "VidRift"),
         new GhostServer("nflix", "Nflix"),
         new GhostServer("vidup", "Premium"),
         new GhostServer("videasy", "Mega"),
         new GhostServer("vidfast", "Alpha"),
         new GhostServer("", "Direct"),
         new GhostServer("vidcore", "Orion"),
-        new GhostServer("vidrift", "VidRift"),
         new GhostServer("vidstuck", "VidStuck"),
         new GhostServer("vidqueen", "VidQueen"),
         new GhostServer("vidly", "Vidly"),

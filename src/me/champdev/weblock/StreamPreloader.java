@@ -121,30 +121,41 @@ final class StreamPreloader {
         + "window.__hgMap={};"
         + "var abs=function(u){try{return new URL(u,location.href).href;}catch(e){return '';}};"
         + "var norm=function(s){return (s||'').replace(/[\u2713\u2714\u2705\u25BC\u25B2\u25B6\u203A\u2039\u2192\u2190\u2022]/g,' ').replace(/\\s+/g,' ').trim();};"
-        + "var LANG_RE=/\\b(hindi|hin|tamil|tam|telugu|tel|malayalam|mal|kannada|kan|bengali|ben|marathi|punjabi|gujarati|urdu|english|eng|original|orig|dual[\\s-]*audio|multi[\\s-]*(lang|audio)|dubbed|dub|subbed|sub|japanese|jpn|korean|kor|spanish|esp|french|russian|arabic|indonesian|turkish|italian|german|portuguese)\\b/i;"
-        + "var WORLD_SUB_RE=/^(arabic|bengali|bulgarian|chinese|croatian|czech|danish|dutch|estonian|finnish|french|german|greek|hebrew|hungarian|indonesian|italian|japanese|korean|latvian|lithuanian|malay|norwegian|persian|polish|portuguese(\\s*\\([^)]*\\))?|romanian|russian|serbian|slovak|slovenian|spanish(\\s*\\([^)]*\\))?|swedish|thai|turkish|ukrainian|vietnamese)$/i;"
-        + "var QUAL_RE=/^(auto|hd|sd|uhd|fhd|4k|8k|\\d{3,4}p(\\s*\\d*fps)?)$/i;"
+        + "var LANG_RE=/\\b(hindi|hin|tamil|tam|telugu|tel|malayalam|mal|kannada|kan|bengali|ben|marathi|punjabi|gujarati|urdu|english|eng|original|orig|dual[\\s-]*audio|multi[\\s-]*(lang|audio)|dubbed|dub|subbed|sub|japanese|jpn|korean|kor|spanish|esp|french|russian|arabic|indonesian|turkish|italian|german|portuguese|latin\\s*american)\\b/i;"
+        + "var WORLD_SUB_RE=/^(arabic|bengali|bulgarian|chinese|croatian|czech|danish|dutch|estonian|finnish|french|german|greek|hebrew|hungarian|indonesian|italian|japanese|korean|latvian|lithuanian|malay|norwegian|persian|polish|portuguese(\\s*\\([^)]*\\))?|romanian|russian|serbian|slovak|slovenian|spanish(\\s*\\([^)]*\\))?|swedish|thai|turkish|ukrainian|vietnamese|filipino|fran\\u00e7ais|espa\\u00f1ol|portugu\\u00eas)$/i;"
+        + "var QUAL_RE=/^(auto|hd|sd|uhd|fhd|4k|8k|\\d{3,4}p(\\s*([\\u00B7\\-]\\s*data\\s*saver|\\d*fps))?)$/i;"
         + "var DEAD_RE=/(\\b(dead|offline|broken|unavailable|failed|error|no\\s*stream|not\\s*found|stream\\s*not\\s*found|try\\s*another|select\\s*a?\\s*server|coming\\s*soon)\\b|loading\\.{2,}|\\u00B7\\s*dead$)/i;"
-        + "var BAD_RE=/^(play|pause|stop|mute|unmute|volume|fullscreen|exit fullscreen|pip|picture|cast|airplay|back|close|cancel|ok|done|apply|reset|share|download|download app|next|prev|previous|forward|rewind|skip|skip intro|lock|unlock|report|help|info|about|home|search|login|sign in|sign up|register|subscribe|settings|speed|normal|skip interval|volume boost|video|fit|fill|stretch|off|on|cc|captions|subtitles|subtitle|enable|disable|telegram|discord|whatsapp|facebook|twitter|install|open app|activate windows|having server issues.*|go to settings.*|external subtitles?|upload subtitles?|add subtitles?|default|none|\\u2014|--|-|provider|cinematic.*|theatrical.*|up to \\d+p|\\d+:\\d+.*|\\d+s|\\d+(\\.\\d+)?x)$/i;"
+        + "var BAD_RE=/^(play|pause|stop|mute|unmute|volume|fullscreen|exit fullscreen|pip|picture|cast|airplay|back|close|cancel|ok|done|apply|reset|share|download|download app|next|prev|previous|forward|rewind|skip|skip intro|lock|unlock|report|help|info|about|home|search|login|sign in|sign up|register|subscribe|settings|speed|normal|skip interval|volume boost|video|fit|fill|stretch|off|on|cc|captions|subtitles|subtitle|enable|disable|telegram|discord|whatsapp|facebook|twitter|install|open app|activate windows|having server issues.*|go to settings.*|external subtitles?|upload subtitles?|add subtitles?|customize appearance|sync to audio|default|none|\\u2014|--|-|provider|cinematic.*|theatrical.*|up to \\d+p|\\d+:\\d+.*|\\d+s|\\d+(\\.\\d+)?x)$/i;"
         + "var TOOLBAR_RE=/^(quality|server|servers|subtitles?|captions?|audio|provider|source|sources|settings|speed|video|skip|auto)\\s*([\\u00B7:\\-]\\s*.*)?$/i;"
-        + "var OUTER_GHOST=/^(embed|direct|nflix|premium|mega|alpha|vidrift|vidstuck|vidqueen|vidly|cinezo|hindi 2|flix)$/i;"
+        + "var OUTER_GHOST=/^(embed|direct|nflix|premium|mega|alpha|vidrift|vidstuck|vidqueen|vidly|cinezo|hindi 2|flix|change server)$/i;"
         + "var SKIP_ASSET=/\\.(ts|m4s|mp4|m4v|mkv|webm|aac|mp3|ogg|key|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|otf|css|js|mjs|map|wasm|vtt|srt|ass)(\\?|$)/i;"
-        + "var classify=function(t){"
+        + "var isAudioPlaylist=function(u,txt){"
+        + "  var lu=(u||'').toLowerCase();"
+        + "  if(/(\\/audio|audio[_-]|tracks-a|only-audio|[_-]aud\\b|\\baudio\\b)/.test(lu))return true;"
+        + "  if(txt&&txt.indexOf('#EXT-X-STREAM-INF')<0&&txt.indexOf('#EXTINF')>=0){"
+        + "    if(/(\\/audio|audio[_-]|tracks-a|\\.(aac|m4a|opus|ac3|ec3)(\\?|$|\\s))/i.test(txt))return true;"
+        + "  }"
+        + "  return false;"
+        + "};"
+        + "var classify=function(t,u){"
         + "  if(!t||t.length<7)return null;"
         + "  var s=t.trimStart();"
         + "  if(s.indexOf('#EXTM3U')===0){"
         + "    var hasVar=s.indexOf('#EXT-X-STREAM-INF')>=0;"
         + "    var hasAud=s.indexOf('#EXT-X-MEDIA')>=0 && s.indexOf('TYPE=AUDIO')>=0;"
-        + "    var p=hasVar?(hasAud?100:85):(hasAud?90:30);"
+        + "    if(!hasVar&&isAudioPlaylist(u,s))return {m:'audio',p:75};"
+        + "    var p=hasVar?(hasAud?100:86):(hasAud?90:24);"
         + "    return {m:'hls',p:p};"
         + "  }"
-        + "  if(s.indexOf('<MPD')>=0){return {m:'dash',p:92};}"
+        + "  if(s.indexOf('<MPD')>=0){return {m:'dash',p:94};}"
         + "  return null;"
         + "};"
         + "var report=function(u,m,p){"
-        + "  try{if(window.AnantPlay&&AnantPlay.ghostStream&&u&&/^https?:\\/\\//i.test(u)){"
-        + "    AnantPlay.ghostStream(u,m,p,location.href,location.origin);"
-        + "  }}catch(e){}"
+        + "  try{"
+        + "    if(!window.AnantPlay||!u||!/^https?:\\/\\//i.test(u))return;"
+        + "    if(m==='audio'&&AnantPlay.ghostAudio){AnantPlay.ghostAudio(u,location.href,location.origin);return;}"
+        + "    if(AnantPlay.ghostStream)AnantPlay.ghostStream(u,m,p,location.href,location.origin);"
+        + "  }catch(e){}"
         + "};"
         + "var reportBlob=function(txt,p){"
         + "  try{if(window.AnantPlay&&AnantPlay.ghostBlobM3u8&&txt){"
@@ -159,9 +170,9 @@ final class StreamPreloader {
         + "    var data=JSON.parse(s);"
         + "    var found=[],seen={};"
         + "    var walk=function(node,depth,parentName){"
-        + "      if(!node||depth>6||found.length>=32)return;"
+        + "      if(!node||depth>6||found.length>=36)return;"
         + "      if(Array.isArray(node)){"
-        + "        for(var i=0;i<node.length&&found.length<32;i++)walk(node[i],depth+1,parentName);"
+        + "        for(var i=0;i<node.length&&found.length<36;i++)walk(node[i],depth+1,parentName);"
         + "        return;"
         + "      }"
         + "      if(typeof node!=='object')return;"
@@ -185,7 +196,7 @@ final class StreamPreloader {
         + "        }"
         + "      }"
         + "      var keys=Object.keys(node);"
-        + "      for(var j=0;j<keys.length&&found.length<32;j++){"
+        + "      for(var j=0;j<keys.length&&found.length<36;j++){"
         + "        var ky=keys[j],val=node[ky];"
         + "        if(val&&typeof val==='object'&&!/subtitles?|captions?|tracks/i.test(ky))walk(val,depth+1,typeof node.name==='string'?node.name:(typeof node.title==='string'?node.title:ky));"
         + "      }"
@@ -195,6 +206,12 @@ final class StreamPreloader {
         + "      AnantPlay.hgApiSources(JSON.stringify(found),location.href,location.origin);"
         + "    }"
         + "  }catch(e){}"
+        + "};"
+        + "var inspectText=function(fu,txt){"
+        + "  if(!txt||txt.length<7||txt.length>1800000)return;"
+        + "  var c=classify(txt,fu);"
+        + "  if(c){report(fu,c.m,c.p);return;}"
+        + "  if(!isTop)extractApiJson(txt);"
         + "};"
         + "try{"
         + "  var oFetch=window.fetch;"
@@ -209,23 +226,47 @@ final class StreamPreloader {
         + "          if(!fu||SKIP_ASSET.test(fu))return;"
         + "          var cl=parseInt((res.headers&&res.headers.get('content-length'))||'0',10)||0;"
         + "          var ct=((res.headers&&res.headers.get('content-type'))||'').toLowerCase();"
-        + "          if(ct.indexOf('video/')===0 && ct.indexOf('mp2t')<0){"
-        + "            if(!/\\.(ts|m4s)(\\?|$)/i.test(fu))report(fu,ct.indexOf('mp4')>=0?'mp4':'',45);"
+        + "          if(ct.indexOf('image/')===0||ct.indexOf('font/')===0||ct.indexOf('video/mp2t')===0)return;"
+        + "          if(ct.indexOf('video/')===0){"
+        + "            if(!/\\.(ts|m4s)(\\?|$)/i.test(fu))report(fu,ct.indexOf('mp4')>=0?'mp4':'',48);"
         + "            return;"
         + "          }"
-        + "          if(cl>1500000)return;"
-        + "          var maybe=(ct.indexOf('mpegurl')>=0||ct.indexOf('dash')>=0||ct.indexOf('xml')>=0||ct.indexOf('json')>=0||ct.indexOf('text/plain')>=0||/m3u8|mpd|master|playlist|manifest|stream|source|server|embed|api|proxy/i.test(fu));"
-        + "          if(!maybe||!res.clone)return;"
-        + "          res.clone().text().then(function(txt){"
-        + "            if(!txt||txt.length>1500000)return;"
-        + "            var c=classify(txt);"
-        + "            if(c){report(fu,c.m,c.p);return;}"
-        + "            if(!isTop)extractApiJson(txt);"
-        + "          }).catch(function(){});"
+        + "          if(cl>1800000||!res.clone)return;"
+        + "          if(ct.indexOf('text/html')>=0&&!/m3u8|mpd|master|playlist|manifest|stream/i.test(fu))return;"
+        + "          res.clone().text().then(function(txt){inspectText(fu,txt);}).catch(function(){});"
         + "        }catch(e){}"
         + "      }).catch(function(){});"
         + "      return pr;"
         + "    };"
+        + "  }"
+        + "}catch(e){}"
+        + "try{"
+        + "  if(window.Response&&Response.prototype){"
+        + "    var oRText=Response.prototype.text;"
+        + "    if(oRText){"
+        + "      Response.prototype.text=function(){"
+        + "        var fu=this.url||'';"
+        + "        var pr=oRText.apply(this,arguments);"
+        + "        if(fu&&!SKIP_ASSET.test(fu))pr.then(function(txt){inspectText(fu,txt);}).catch(function(){});"
+        + "        return pr;"
+        + "      };"
+        + "    }"
+        + "    var oRAb=Response.prototype.arrayBuffer;"
+        + "    if(oRAb){"
+        + "      Response.prototype.arrayBuffer=function(){"
+        + "        var fu=this.url||'';"
+        + "        var pr=oRAb.apply(this,arguments);"
+        + "        if(fu&&!SKIP_ASSET.test(fu))pr.then(function(buf){"
+        + "          try{"
+        + "            if(!buf||buf.byteLength<16||buf.byteLength>1800000)return;"
+        + "            var u8=new Uint8Array(buf);var k=0;"
+        + "            while(k<16&&k<u8.length&&(u8[k]===32||u8[k]===10||u8[k]===13||u8[k]===9))k++;"
+        + "            if(u8[k]===35||u8[k]===60||u8[k]===123||u8[k]===91)inspectText(fu,new TextDecoder('utf-8').decode(u8));"
+        + "          }catch(e){}"
+        + "        }).catch(function(){});"
+        + "        return pr;"
+        + "      };"
+        + "    }"
         + "  }"
         + "}catch(e){}"
         + "try{"
@@ -236,21 +277,16 @@ final class StreamPreloader {
         + "      try{"
         + "        var fu=this.responseURL||this.__hgU||'';"
         + "        if(!fu||SKIP_ASSET.test(fu))return;"
-        + "        var txt='';"
         + "        if(!this.responseType||this.responseType==='text'){"
-        + "          txt=this.responseText||'';"
-        + "        }else if(this.responseType==='arraybuffer'&&this.response&&this.response.byteLength>16&&this.response.byteLength<1500000){"
+        + "          inspectText(fu,this.responseText||'');"
+        + "        }else if(this.responseType==='arraybuffer'&&this.response&&this.response.byteLength>16&&this.response.byteLength<1800000){"
         + "          var u8=new Uint8Array(this.response);"
         + "          var k=0;while(k<16&&k<u8.length&&(u8[k]===32||u8[k]===10||u8[k]===13||u8[k]===9))k++;"
         + "          var b0=u8[k];"
-        + "          if(b0===35||b0===60||b0===123||b0===91){"
-        + "            txt=new TextDecoder('utf-8').decode(u8);"
-        + "          }"
+        + "          if(b0===35||b0===60||b0===123||b0===91)inspectText(fu,new TextDecoder('utf-8').decode(u8));"
+        + "        }else if(this.responseType==='blob'&&this.response&&this.response.size>16&&this.response.size<1800000&&typeof this.response.text==='function'){"
+        + "          this.response.text().then(function(txt){inspectText(fu,txt);}).catch(function(){});"
         + "        }"
-        + "        if(!txt||txt.length>1500000)return;"
-        + "        var c=classify(txt);"
-        + "        if(c){report(fu,c.m,c.p);return;}"
-        + "        if(!isTop)extractApiJson(txt);"
         + "      }catch(e){}"
         + "    });"
         + "    return oSend.apply(this,arguments);"
@@ -261,10 +297,10 @@ final class StreamPreloader {
         + "  if(oObj){"
         + "    URL.createObjectURL=function(obj){"
         + "      try{"
-        + "        if(obj&&typeof obj.size==='number'&&obj.size>20&&obj.size<1500000&&typeof obj.text==='function'){"
+        + "        if(obj&&typeof obj.size==='number'&&obj.size>20&&obj.size<1800000&&typeof obj.text==='function'){"
         + "          obj.text().then(function(txt){"
-        + "            var c=classify(txt);"
-        + "            if(c&&c.m==='hls')reportBlob(txt,c.p>=100?95:(c.p>=85?82:28));"
+        + "            var c=classify(txt,'');"
+        + "            if(c&&c.m==='hls')reportBlob(txt,c.p>=100?98:(c.p>=85?86:28));"
         + "          }).catch(function(){});"
         + "        }"
         + "      }catch(e){}"
@@ -279,7 +315,7 @@ final class StreamPreloader {
         + "      if(!s){var so=el.querySelector('source[src]');if(so)s=so.src||'';}"
         + "      if(s&&/^https?:\\/\\//i.test(s)){"
         + "        if(/\\.m3u8(\\?|$)|m3u8/i.test(s))report(s,'hls',60);"
-        + "        else if(/\\.mpd(\\?|$)/i.test(s))report(s,'dash',88);"
+        + "        else if(/\\.mpd(\\?|$)/i.test(s))report(s,'dash',90);"
         + "        else if(/\\.(mp4|m4v|mkv|webm)(\\?|$)/i.test(s))report(s,'mp4',48);"
         + "      }"
         + "    }catch(e){}"
@@ -292,31 +328,48 @@ final class StreamPreloader {
         + "    try{var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++)checkMedia(vs[i]);}catch(e){}"
         + "  },1200);"
         + "}catch(e){}"
+        + "var qAll=function(root,sel){"
+        + "  var out=[];"
+        + "  var walk=function(r,depth){"
+        + "    if(!r||depth>4)return;"
+        + "    try{var list=r.querySelectorAll(sel);for(var i=0;i<list.length;i++)out.push(list[i]);}catch(e){}"
+        + "    try{var all=r.querySelectorAll('*');for(var j=0;j<all.length;j++){if(all[j].shadowRoot)walk(all[j].shadowRoot,depth+1);}}catch(e){}"
+        + "  };"
+        + "  walk(root||document,0);"
+        + "  return out;"
+        + "};"
         + "var isVis=function(el){"
         + "  if(!el||!el.getBoundingClientRect)return false;"
         + "  var cs=getComputedStyle(el);"
         + "  if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity||'1')<0.05)return false;"
         + "  var r=el.getBoundingClientRect();"
-        + "  return r.width>=16&&r.height>=14&&r.bottom>0&&r.right>0;"
+        + "  return r.width>=14&&r.height>=12&&r.bottom>0&&r.right>0;"
+        + "};"
+        + "var isVisForTrig=function(el){"
+        + "  if(!el||!el.getBoundingClientRect)return false;"
+        + "  var cs=getComputedStyle(el);"
+        + "  if(cs.display==='none'||cs.visibility==='hidden')return false;"
+        + "  var r=el.getBoundingClientRect();"
+        + "  return r.width>=16&&r.height>=14&&r.width<=260&&r.height<=90&&r.bottom>0&&r.right>0;"
         + "};"
         + "var wakeControls=function(){"
         + "  try{"
         + "    var cx=Math.floor(window.innerWidth*0.5),cy=Math.floor(window.innerHeight*0.5);"
         + "    var targets=[document.body,document.documentElement];"
-        + "    var vs=document.querySelectorAll('video,[class*=\"player\" i],[class*=\"video\" i],[class*=\"controls\" i],[class*=\"plyr\" i],[class*=\"jw\" i],[class*=\"vjs\" i]');"
-        + "    for(var i=0;i<vs.length&&i<6;i++)targets.push(vs[i]);"
+        + "    var vs=qAll(document,'video,[class*=\"player\" i],[class*=\"video\" i],[class*=\"controls\" i],[class*=\"plyr\" i],[class*=\"jw\" i],[class*=\"vjs\" i],media-player');"
+        + "    for(var i=0;i<vs.length&&i<8;i++)targets.push(vs[i]);"
         + "    for(var j=0;j<targets.length;j++){"
         + "      var t=targets[j];if(!t)continue;"
         + "      try{t.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:cx,clientY:cy}));}catch(e){}"
         + "      try{t.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true,clientX:cx,clientY:cy}));}catch(e){}"
-        + "      try{if(window.PointerEvent)t.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:cx,clientY:cy}));}catch(e){}"
+        + "      try{if(window.PointerEvent){t.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:cx,clientY:cy}));t.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:cx,clientY:cy}));}}catch(e){}"
         + "    }"
         + "  }catch(e){}"
         + "};"
         + "var isActiveEl=function(el){"
         + "  try{"
         + "    if(!el)return false;"
-        + "    if(el.getAttribute('aria-checked')==='true'||el.getAttribute('aria-selected')==='true'||el.getAttribute('aria-pressed')==='true'||el.getAttribute('data-active')==='true')return true;"
+        + "    if(el.getAttribute('aria-checked')==='true'||el.getAttribute('aria-selected')==='true'||el.getAttribute('aria-pressed')==='true'||el.getAttribute('data-active')==='true'||el.hasAttribute('data-checked'))return true;"
         + "    var ds=(el.getAttribute('data-state')||'').toLowerCase();"
         + "    if(ds==='checked'||ds==='active'||ds==='on'||ds==='selected')return true;"
         + "    var cl=String(el.className||'').toLowerCase();"
@@ -339,23 +392,31 @@ final class StreamPreloader {
         + "  if(/^(server|servers|mirror|mirrors|provider|providers|host|hosts|stream|streams|backup|backups)(\\s*\\(?\\d+\\)?)?$/.test(s))return 's';"
         + "  if(/^(source|sources|audio|audios|audio\\s*tracks?|dub|dubs|dubbed|sound|languages?|audio\\s*languages?)(\\s*\\(?\\d+\\)?)?$/.test(s))return 'a';"
         + "  if(/^(quality|qualities|resolution|resolutions|video\\s*quality)$/.test(s))return 'q';"
-        + "  if(/^(subtitle|subtitles|caption|captions|cc|text|speed|playback|skip|skip\\s*interval|volume|volume\\s*boost|video|appearance|font|settings|external\\s*subtitles?)$/.test(s))return 'x';"
+        + "  if(/^(subtitle|subtitles|caption|captions|cc|text|speed|playback|skip|skip\\s*interval|volume|volume\\s*boost|video|appearance|font|settings|external\\s*subtitles?|customize\\s*appearance|sync\\s*to\\s*audio)$/.test(s))return 'x';"
         + "  return '';"
         + "};"
-        + "var isSubContainer=function(el){"
+        + "var isSubZoneEl=function(el){"
         + "  try{"
         + "    var cur=el;"
-        + "    for(var d=0;d<4&&cur&&cur!==document.body;d++){"
+        + "    for(var d=0;d<3&&cur&&cur!==document.body;d++){"
         + "      if(cur.__hgSubZone)return true;"
-        + "      var txt=cur.innerText||'';"
-        + "      if(/external\\s*subtitles|upload\\s*subtitle|subtitle\\s*settings|caption\\s*settings/i.test(txt))return true;"
-        + "      var kids=cur.querySelectorAll('button,[role=menuitem],[role=option],li');"
-        + "      if(kids.length>=6&&kids.length<=60){"
-        + "        var wHits=0;"
-        + "        for(var i=0;i<kids.length;i++){if(WORLD_SUB_RE.test(cleanItemText(kids[i])))wHits++;}"
-        + "        if(wHits>=5)return true;"
-        + "      }"
         + "      cur=cur.parentElement;"
+        + "    }"
+        + "  }catch(e){}"
+        + "  return false;"
+        + "};"
+        + "var isPureSubContainer=function(el){"
+        + "  try{"
+        + "    if(isSubZoneEl(el))return true;"
+        + "    var p=el.parentElement;"
+        + "    if(!p)return false;"
+        + "    var txt=p.innerText||'';"
+        + "    if(/external\\s*subtitles|upload\\s*subtitle|subtitle\\s*settings|caption\\s*settings/i.test(txt))return true;"
+        + "    var kids=p.children;"
+        + "    if(kids.length>=6&&kids.length<=60){"
+        + "      var wHits=0;"
+        + "      for(var i=0;i<kids.length;i++){if(WORLD_SUB_RE.test(cleanItemText(kids[i])))wHits++;}"
+        + "      if(wHits>=5)return true;"
         + "    }"
         + "  }catch(e){}"
         + "  return false;"
@@ -369,6 +430,25 @@ final class StreamPreloader {
         + "  if(OUTER_GHOST.test(cleanItemText(el)))return true;"
         + "  return false;"
         + "};"
+        + "var collectInteractiveLeaves=function(node){"
+        + "  var res=[];"
+        + "  if(!node||!isVis(node))return res;"
+        + "  if(node.matches&&node.matches('button,[role=menuitem],[role=menuitemradio],[role=option],[role=radio],li,a'))return [node];"
+        + "  var std=node.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option],[role=radio],li');"
+        + "  if(std.length){for(var i=0;i<std.length;i++)if(isVis(std[i]))res.push(std[i]);return res;}"
+        + "  var walkDiv=function(el,dep){"
+        + "    if(!el||dep>4||!isVis(el))return;"
+        + "    var cs=getComputedStyle(el);"
+        + "    var lb=cleanItemText(el);"
+        + "    if((cs.cursor==='pointer'||el.onclick||el.getAttribute('tabindex')!==null)&&lb&&lb.length>=2&&lb.length<=52&&el.children.length<=4){"
+        + "      res.push(el);return;"
+        + "    }"
+        + "    if(el.children.length===0&&lb&&lb.length>=2&&lb.length<=48){res.push(el);return;}"
+        + "    for(var c=0;c<el.children.length;c++)walkDiv(el.children[c],dep+1);"
+        + "  };"
+        + "  walkDiv(node,0);"
+        + "  return res;"
+        + "};"
         + "var hgCollect=function(gen,openerEl){"
         + "  try{"
         + "    if(isTop){"
@@ -376,12 +456,13 @@ final class StreamPreloader {
         + "      for(var fi=0;fi<fs.length;fi++){var fr=fs[fi].getBoundingClientRect();if(fr.width>=200&&fr.height>=120)return {n:0,a:0};}"
         + "    }"
         + "    var out=[],dedup={},audCnt=0;"
-        + "    var addItem=function(el,kind,label,on,sel,optVal){"
+        + "    var addItem=function(el,kind,label,on,sel,optVal,explicitSec){"
         + "      label=norm(label);"
         + "      if(!label||label.length<2||label.length>52)return;"
         + "      if(BAD_RE.test(label)||DEAD_RE.test(label)||TOOLBAR_RE.test(label)||OUTER_GHOST.test(label))return;"
-        + "      if(skipOuter(el)||isSubContainer(el))return;"
-        + "      if(kind==='a'&&WORLD_SUB_RE.test(label))return;"
+        + "      if(skipOuter(el)||isSubZoneEl(el))return;"
+        + "      if(!explicitSec&&isPureSubContainer(el))return;"
+        + "      if(kind==='a'&&!explicitSec&&WORLD_SUB_RE.test(label))return;"
         + "      if(kind==='s'&&QUAL_RE.test(label))kind='q';"
         + "      if(kind==='q'&&!QUAL_RE.test(label))return;"
         + "      var dk=kind+'|'+label.toLowerCase();"
@@ -401,61 +482,70 @@ final class StreamPreloader {
         + "        }"
         + "      }"
         + "    };"
-        + "    var heads=document.querySelectorAll('h1,h2,h3,h4,h5,h6,div,span,p,label,header');"
+        + "    var heads=qAll(document,'h1,h2,h3,h4,h5,h6,div,span,p,label,header');"
+        + "    for(var hx=0;hx<heads.length;hx++){"
+        + "      var hdx=heads[hx];"
+        + "      if(!isVis(hdx)||hdx.children.length>2)continue;"
+        + "      if(secKind(hdx.textContent||'')!=='x')continue;"
+        + "      var ctnx=hdx.parentElement;if(!ctnx)continue;"
+        + "      var sx=ctnx.children,ix=-1;"
+        + "      for(var si0=0;si0<sx.length;si0++){if(sx[si0]===hdx){ix=si0;break;}}"
+        + "      if(ix<0)continue;"
+        + "      for(var xi=ix+1;xi<sx.length;xi++){"
+        + "        var xsib=sx[xi];"
+        + "        if(xsib.children.length<=2&&secKind(xsib.textContent||'')&&secKind(xsib.textContent||'')!=='x')break;"
+        + "        xsib.__hgSubZone=1;"
+        + "      }"
+        + "    }"
         + "    for(var h=0;h<heads.length;h++){"
         + "      var hd=heads[h];"
         + "      if(!isVis(hd)||hd.children.length>2)continue;"
         + "      var sk=secKind(hd.textContent||'');"
-        + "      if(!sk)continue;"
+        + "      if(!sk||sk==='x')continue;"
         + "      var container=hd.parentElement;"
         + "      if(!container)continue;"
         + "      var sibs=container.children;"
         + "      var startIdx=-1;"
         + "      for(var si=0;si<sibs.length;si++){if(sibs[si]===hd){startIdx=si;break;}}"
         + "      if(startIdx<0)continue;"
-        + "      if(sk==='x'){"
-        + "        for(var xi=startIdx+1;xi<sibs.length;xi++){"
-        + "          var xsib=sibs[xi];"
-        + "          if(xsib.children.length<=2&&secKind(xsib.textContent||'')&&secKind(xsib.textContent||'')!=='x')break;"
-        + "          xsib.__hgSubZone=1;"
-        + "        }"
-        + "        continue;"
-        + "      }"
         + "      var collectedInSec=0;"
         + "      for(var ni=startIdx+1;ni<sibs.length;ni++){"
         + "        var sib=sibs[ni];"
-        + "        if(!isVis(sib))continue;"
+        + "        if(!isVis(sib)||sib.__hgSubZone)continue;"
         + "        if(sib.children.length<=2&&secKind(sib.textContent||''))break;"
-        + "        var cands=sib.matches('button,[role=menuitem],[role=menuitemradio],[role=option],[role=radio],li,a')?[sib]:Array.prototype.slice.call(sib.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option],[role=radio],li'));"
-        + "        if(!cands.length){"
-        + "          var cs2=getComputedStyle(sib);"
-        + "          if(cs2.cursor==='pointer'||sib.onclick)cands=[sib];"
-        + "        }"
+        + "        var cands=collectInteractiveLeaves(sib);"
         + "        for(var ci=0;ci<cands.length;ci++){"
         + "          var ce=cands[ci];"
-        + "          if(!isVis(ce))continue;"
+        + "          if(!isVis(ce)||isSubZoneEl(ce))continue;"
         + "          if(ce.children.length<=2&&secKind(ce.textContent||''))continue;"
         + "          var lb=cleanItemText(ce);"
         + "          if(!lb||lb.length>52)continue;"
-        + "          addItem(ce,sk,lb,isActiveEl(ce),null,null);"
+        + "          addItem(ce,sk,lb,isActiveEl(ce),null,null,true);"
         + "          collectedInSec++;"
         + "        }"
         + "      }"
         + "      if(collectedInSec===0&&container.parentElement){"
         + "        var gp=container.parentElement;"
-        + "        var gbtns=gp.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option],li,[class*=server i],[class*=source i],[class*=item i]');"
-        + "        for(var gi=0;gi<gbtns.length;gi++){"
-        + "          var ge=gbtns[gi];"
-        + "          if(!isVis(ge)||ge===hd||ge.contains(hd))continue;"
-        + "          if(ge.children.length<=2&&secKind(ge.textContent||''))continue;"
-        + "          var glb=cleanItemText(ge);"
-        + "          if(glb&&glb.length>=2&&glb.length<=52)addItem(ge,sk,glb,isActiveEl(ge),null,null);"
+        + "        var gSibs=gp.children,gStart=-1;"
+        + "        for(var gi0=0;gi0<gSibs.length;gi0++){if(gSibs[gi0]===container){gStart=gi0;break;}}"
+        + "        if(gStart>=0&&gStart+1<gSibs.length){"
+        + "          var nextBox=gSibs[gStart+1];"
+        + "          if(isVis(nextBox)&&!nextBox.__hgSubZone){"
+        + "            var gCands=collectInteractiveLeaves(nextBox);"
+        + "            for(var gci=0;gci<gCands.length;gci++){"
+        + "              var gce=gCands[gci];"
+        + "              if(!isVis(gce)||isSubZoneEl(gce))continue;"
+        + "              if(gce.children.length<=2&&secKind(gce.textContent||''))continue;"
+        + "              var glb=cleanItemText(gce);"
+        + "              if(glb&&glb.length>=2&&glb.length<=52)addItem(gce,sk,glb,isActiveEl(gce),null,null,true);"
+        + "            }"
+        + "          }"
         + "        }"
         + "      }"
         + "    }"
-        + "    var sels=document.querySelectorAll('select');"
+        + "    var sels=qAll(document,'select');"
         + "    for(var sl=0;sl<sels.length;sl++){"
-        + "      var sel=sels[sl];if(!isVis(sel)||sel.options.length<2||isSubContainer(sel))continue;"
+        + "      var sel=sels[sl];if(!isVis(sel)||sel.options.length<2||isPureSubContainer(sel))continue;"
         + "      var skSel='s',lHits=0,qHits=0,wHits=0;"
         + "      for(var oi=0;oi<sel.options.length;oi++){"
         + "        var ot=norm(sel.options[oi].textContent||'');"
@@ -465,18 +555,18 @@ final class StreamPreloader {
         + "      if(qHits>=sel.options.length-1)skSel='q';else if(lHits>=1)skSel='a';"
         + "      for(var oi2=0;oi2<sel.options.length;oi2++){"
         + "        var opt=sel.options[oi2];"
-        + "        addItem(sel,skSel,opt.textContent||opt.value,opt.selected,sel,opt.value);"
+        + "        addItem(sel,skSel,opt.textContent||opt.value,opt.selected,sel,opt.value,true);"
         + "      }"
         + "    }"
-        + "    var btns=document.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option],[role=tab],li');"
+        + "    var btns=qAll(document,'button,[role=menuitem],[role=menuitemradio],[role=option],[role=tab],li');"
         + "    for(var bi=0;bi<btns.length;bi++){"
-        + "      var b=btns[bi];if(!isVis(b)||isSubContainer(b))continue;"
+        + "      var b=btns[bi];if(!isVis(b)||isPureSubContainer(b))continue;"
         + "      var bl=cleanItemText(b);"
         + "      if(!bl||bl.length<2||bl.length>46||BAD_RE.test(bl)||DEAD_RE.test(bl)||TOOLBAR_RE.test(bl)||OUTER_GHOST.test(bl))continue;"
         + "      if(/^(server|mirror|source|stream|orion|vela|titan|atlas|lyra|sealx|alice|mongo|elite|fogs|als|prism|comet|flux|nimbus|citadel|edge|andromeda|obsidian|jet|nightshade|bloodstone|darkmatter|nova|beta|gamma|delta|omega|hydra|viper|apex|turbo|fast|backup|main)\\b/i.test(bl)){"
-        + "        addItem(b,'s',bl,isActiveEl(b),null,null);"
+        + "        addItem(b,'s',bl,isActiveEl(b),null,null,false);"
         + "      }else if(/\\b(hindi|tamil|telugu|malayalam|kannada|punjabi|marathi|dual[\\s-]*audio|multi[\\s-]*lang|dubbed|dub|original)\\b/i.test(bl)&&!/subtitle|caption/i.test(bl)){"
-        + "        addItem(b,/falcon|raven|owl|sealx|alice|mongo|elite|fogs|als|1080p|720p/i.test(bl)?'s':'a',bl,isActiveEl(b),null,null);"
+        + "        addItem(b,/falcon|raven|owl|sealx|alice|mongo|elite|fogs|als|1080p|720p/i.test(bl)?'s':'a',bl,isActiveEl(b),null,null,false);"
         + "      }"
         + "    }"
         + "    if(out.length&&window.AnantPlay&&AnantPlay.hgMenus){"
@@ -487,34 +577,36 @@ final class StreamPreloader {
         + "};"
         + "var findTriggers=function(){"
         + "  var trigs=[],seen=[];"
-        + "  var els=document.querySelectorAll('button,[role=button],[aria-haspopup]');"
-        + "  var wh=window.innerHeight||400;"
+        + "  var els=qAll(document,'button,[role=button],[aria-haspopup]');"
+        + "  var ww=window.innerWidth||360,wh=window.innerHeight||400;"
         + "  for(var i=0;i<els.length;i++){"
-        + "    var e=els[i];if(!isVis(e)||skipOuter(e))continue;"
+        + "    var e=els[i];if(!isVisForTrig(e)||skipOuter(e))continue;"
         + "    var r=e.getBoundingClientRect();"
-        + "    if(r.width>260||r.height>90)continue;"
         + "    var meta=norm((e.textContent||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.getAttribute('title')||'')+' '+(e.getAttribute('data-tooltip')||'')+' '+(e.className||'')).toLowerCase();"
-        + "    if(/(subtitle|caption|\\bcc\\b)/.test(meta)&&!/(audio|lang|dub|track|voice|sound)/.test(meta))continue;"
-        + "    if(/play|pause|mute|volume|fullscreen|pip|cast|back|close|share|download|next|prev|forward|rewind|skip|lock|report|home|search/.test(meta)&&!/quality|server|source|settings|audio|dub|lang|cloud|mirror/.test(meta))continue;"
+        + "    if(/\\b(play|pause|mute|unmute|volume|fullscreen|exit fullscreen|pip|picture-in-picture|cast|airplay|back|close|share|download|next|prev|previous|forward|rewind|skip|lock|report|home|search|seek)\\b/.test(meta)&&!/quality|server|source|settings|audio|dub|lang|cloud|mirror|subtitle|caption|track/.test(meta))continue;"
         + "    var score=0;"
-        + "    if(/\\b(server|servers|cloud|mirror|provider)\\b/.test(meta))score+=14;"
-        + "    if(/\\b(audio|language|languages|dub|voice|tracks?)\\b/.test(meta))score+=13;"
-        + "    if(/\\b(source|sources)\\b/.test(meta))score+=11;"
-        + "    if(/\\b(quality)\\b/.test(meta))score+=9;"
-        + "    if(/\\b(settings|gear|cog|layers|list|menu)\\b/.test(meta))score+=7;"
-        + "    if(score===0&&!isTop&&e.querySelector('svg')&&norm(e.textContent||'').length<=14&&r.width>=20&&r.width<=80&&r.height>=20&&r.height<=64){"
-        + "      if(r.top<110||r.bottom>wh-110){"
-        + "        if(e.getAttribute('aria-haspopup')||/icon|btn|control/i.test(meta))score=4;"
+        + "    if(/\\b(server|servers|cloud|mirror|provider)\\b/.test(meta))score+=16;"
+        + "    if(/\\b(audio|language|languages|dub|voice|tracks?)\\b/.test(meta))score+=15;"
+        + "    if(/\\b(source|sources)\\b/.test(meta))score+=13;"
+        + "    if(/\\b(settings|gear|cog|quality)\\b/.test(meta))score+=12;"
+        + "    if(/\\b(subtitle|caption|\\bcc\\b)\\b/.test(meta))score+=10;"
+        + "    if(/\\b(layers|list|menu)\\b/.test(meta))score+=7;"
+        + "    if(score===0&&!isTop&&e.querySelector('svg')&&norm(e.textContent||'').length<=14&&r.width>=18&&r.width<=76&&r.height>=18&&r.height<=64){"
+        + "      var inCornerBar=(r.top<120||r.bottom>wh-130);"
+        + "      var onRightHalf=(r.left+r.width*0.5>ww*0.42);"
+        + "      if(inCornerBar&&onRightHalf){"
+        + "        if(r.right<ww-28||r.top<110)score=8;"
+        + "        else score=5;"
         + "      }"
         + "    }"
-        + "    if(score>0&&seen.indexOf(e)<0){seen.push(e);trigs.push({el:e,sc:score});}"
+        + "    if(score>0&&seen.indexOf(e)<0){seen.push(e);trigs.push({el:e,sc:score,x:r.left});}"
         + "  }"
-        + "  trigs.sort(function(a,b){return b.sc-a.sc;});"
-        + "  return trigs.slice(0,4).map(function(x){return x.el;});"
+        + "  trigs.sort(function(a,b){return (b.sc-a.sc)||(a.x-b.x);});"
+        + "  return trigs.slice(0,5).map(function(x){return x.el;});"
         + "};"
         + "var forwardToKids=function(msg){"
         + "  try{"
-        + "    var fs=document.querySelectorAll('iframe');"
+        + "    var fs=qAll(document,'iframe');"
         + "    for(var fi=0;fi<fs.length;fi++){try{fs[fi].contentWindow.postMessage(msg,'*');}catch(e){}}"
         + "    return fs.length;"
         + "  }catch(e){return 0;}"
@@ -527,29 +619,28 @@ final class StreamPreloader {
         + "    if(isTop&&kids>0)return;"
         + "    wakeControls();"
         + "    setTimeout(function(){"
-        + "      var res0=hgCollect(gen,null);"
+        + "      hgCollect(gen,null);"
         + "      var trigs=findTriggers();"
         + "      if(!trigs.length){"
         + "        if(window.AnantPlay&&AnantPlay.hgScanDone)AnantPlay.hgScanDone(gen||0);"
         + "        return;"
         + "      }"
-        + "      var idx=0,totalA=res0.a||0,totalN=res0.n||0;"
+        + "      var idx=0;"
         + "      var step=function(){"
-        + "        if(idx>=trigs.length||(totalN>=6&&totalA>=2)){"
+        + "        if(idx>=trigs.length){"
         + "          if(window.AnantPlay&&AnantPlay.hgScanDone)AnantPlay.hgScanDone(gen||0);"
         + "          return;"
         + "        }"
         + "        var t=trigs[idx++];"
         + "        wakeControls();"
-        + "        try{if(t&&t.isConnected&&isVis(t))t.click();}catch(e){}"
+        + "        try{if(t&&t.isConnected&&isVisForTrig(t))t.click();}catch(e){}"
         + "        setTimeout(function(){"
-        + "          var g=hgCollect(gen,t);"
-        + "          totalN+=g.n||0;totalA+=g.a||0;"
-        + "          setTimeout(step,200);"
-        + "        },420);"
+        + "          hgCollect(gen,t);"
+        + "          setTimeout(step,220);"
+        + "        },460);"
         + "      };"
         + "      step();"
-        + "    },220);"
+        + "    },240);"
         + "  }catch(e){}"
         + "};"
         + "var fireClick=function(el){"
@@ -558,13 +649,13 @@ final class StreamPreloader {
         + "};"
         + "var findByLabel=function(label){"
         + "  var want=norm(label).toLowerCase();"
-        + "  var els=document.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option],[role=radio],li,div,span');"
+        + "  var els=qAll(document,'button,[role=menuitem],[role=menuitemradio],[role=option],[role=radio],li,div,span');"
         + "  for(var i=0;i<els.length;i++){"
-        + "    var e=els[i];if(!isVis(e)||e.children.length>5||isSubContainer(e))continue;"
+        + "    var e=els[i];if(!isVis(e)||e.children.length>5||isSubZoneEl(e))continue;"
         + "    if(cleanItemText(e).toLowerCase()===want)return e;"
         + "  }"
         + "  for(var j=0;j<els.length;j++){"
-        + "    var e2=els[j];if(!isVis(e2)||e2.children.length>4||isSubContainer(e2))continue;"
+        + "    var e2=els[j];if(!isVis(e2)||e2.children.length>4||isSubZoneEl(e2))continue;"
         + "    var t2=cleanItemText(e2).toLowerCase();"
         + "    if(t2&&want&&(t2.indexOf(want)>=0||want.indexOf(t2)>=0))return e2;"
         + "  }"
@@ -595,11 +686,11 @@ final class StreamPreloader {
         + "    }"
         + "    var doTap=function(target){"
         + "      if(!target)return;"
-        + "      var beforeCount=document.querySelectorAll('button,li,[role=menuitem],[role=option]').length;"
+        + "      var beforeCount=qAll(document,'button,li,[role=menuitem],[role=option]').length;"
         + "      fireClick(target);"
         + "      setTimeout(function(){"
         + "        hgCollect(0,rec.opener);"
-        + "        var afterCount=document.querySelectorAll('button,li,[role=menuitem],[role=option]').length;"
+        + "        var afterCount=qAll(document,'button,li,[role=menuitem],[role=option]').length;"
         + "        if(afterCount>beforeCount+1&&target.parentElement){"
         + "          var kids=target.parentElement.querySelectorAll('button,li,[role=menuitem],[role=option]');"
         + "          var pick=null;"
@@ -613,8 +704,8 @@ final class StreamPreloader {
         + "          }"
         + "          if(pick)fireClick(pick);"
         + "        }"
-        + "      },340);"
-        + "      setTimeout(function(){hgCollect(0,rec.opener);},1200);"
+        + "      },360);"
+        + "      setTimeout(function(){hgCollect(0,rec.opener);},1250);"
         + "    };"
         + "    wakeControls();"
         + "    if(rec.el&&rec.el.isConnected&&isVis(rec.el)){"
@@ -624,7 +715,7 @@ final class StreamPreloader {
         + "      if(!op||!op.isConnected){var ts=findTriggers();if(ts.length)op=ts[0];}"
         + "      if(op&&op.isConnected){"
         + "        fireClick(op);"
-        + "        setTimeout(function(){doTap(findByLabel(rec.label));},380);"
+        + "        setTimeout(function(){doTap(findByLabel(rec.label));},400);"
         + "      }else{"
         + "        doTap(findByLabel(rec.label));"
         + "      }"
@@ -635,11 +726,11 @@ final class StreamPreloader {
         + "  try{"
         + "    var d=depth||0;if(d>4)return;"
         + "    forwardToKids({fp:'hgplay',d:d+1});"
-        + "    var vs=document.querySelectorAll('video');"
+        + "    var vs=qAll(document,'video');"
         + "    for(var i=0;i<vs.length;i++){try{vs[i].muted=true;vs[i].play().catch(function(){});}catch(e){}}"
         + "    if(!isTop){"
         + "      var sels='.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,[data-plyr=\"play\"],[aria-label=\"Play\" i],[class*=\"play-btn\" i],[class*=\"playButton\" i]';"
-        + "      var btns=document.querySelectorAll(sels);"
+        + "      var btns=qAll(document,sels);"
         + "      for(var j=0;j<btns.length;j++){"
         + "        var b=btns[j];if(b.tagName==='A')continue;"
         + "        var r=b.getBoundingClientRect();"
@@ -772,6 +863,17 @@ final class StreamPreloader {
     private static final Map<String, String[]> pServers = new LinkedHashMap<>(), pQualities = new LinkedHashMap<>(), pAudios = new LinkedHashMap<>();
     private static final Map<String, StreamCand> pApiUrls = new LinkedHashMap<>();
     private static final java.util.Set<String> triedSubKeys = new java.util.HashSet<>();
+    private static final class NetRec {
+        final String url, referer, origin;
+        final Map<String, String> headers;
+        NetRec(String url, String ref, String orig, Map<String, String> hdrs) {
+            this.url = url; this.referer = ref; this.origin = orig;
+            this.headers = hdrs == null ? Collections.emptyMap() : new HashMap<>(hdrs);
+        }
+    }
+    private static final java.util.List<NetRec> recentNetUrls = Collections.synchronizedList(new ArrayList<>());
+    private static final Map<String, NetRec> capturedAudioTracks = Collections.synchronizedMap(new LinkedHashMap<>());
+    private static final java.util.Set<String> peekedUrls = Collections.synchronizedSet(new java.util.HashSet<>());
     private static int scanGen = 0, serversGen = 0, qualitiesGen = 0, apiSeq = 0;
     private static volatile boolean scanDone = false;
     private static volatile boolean deepScanning = false;
@@ -925,7 +1027,7 @@ final class StreamPreloader {
                     if (ml2 != null) ml2.run();
                 }
             };
-            main.postDelayed(delayedPauseTask, 5500L);
+            main.postDelayed(delayedPauseTask, 6500L);
         });
     }
 
@@ -1092,6 +1194,8 @@ final class StreamPreloader {
             bestCand = null;
             deliveredPriority = 0;
             deliveredForSession = false;
+            capturedAudioTracks.clear();
+            peekedUrls.clear();
 
             readyCallback = cb;
             running = true;
@@ -1205,6 +1309,9 @@ final class StreamPreloader {
         pAudios.clear();
         pApiUrls.clear();
         triedSubKeys.clear();
+        recentNetUrls.clear();
+        capturedAudioTracks.clear();
+        peekedUrls.clear();
         deepScanning = true;
         scanGen = 0;
         serversGen = 0;
@@ -1353,7 +1460,7 @@ final class StreamPreloader {
                             handoffWaiting = false;
                             if (gen == sessionGen && running && !holdForEpisode) onStreamCaptured(gen);
                         };
-                        main.postDelayed(handoffTask, 600L);
+                        main.postDelayed(handoffTask, 1750L);
                     }
                 }
             );
@@ -1489,32 +1596,46 @@ final class StreamPreloader {
                     String u = r.getUrl().toString();
                     Map<String, String> hdrs = r.getRequestHeaders();
                     String lowU = u.toLowerCase(Locale.ROOT);
-                    // NEVER feed audio-only or subtitle playlists as main video!
-                    boolean audioOnlyUrl = lowU.contains("/audio") || lowU.contains("audio_") || lowU.contains("tracks-a") || lowU.contains("_audio") || lowU.contains("only-audio");
-                    if (!audioOnlyUrl) {
+                    String path = Sniffer.path(u).toLowerCase(Locale.ROOT);
+                    String ref = WebActivity.header(hdrs, "Referer");
+                    String orig = WebActivity.header(hdrs, "Origin");
+                    boolean isAsset = path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".png") || path.endsWith(".jpg")
+                        || path.endsWith(".jpeg") || path.endsWith(".webp") || path.endsWith(".svg") || path.endsWith(".woff")
+                        || path.endsWith(".woff2") || path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".ts")
+                        || path.endsWith(".m4s") || path.endsWith(".key") || path.endsWith(".wasm") || path.endsWith(".ico");
+                    boolean audioOnlyUrl = lowU.contains("/audio") || lowU.contains("audio_") || lowU.contains("audio-")
+                        || lowU.contains("tracks-a") || lowU.contains("_audio") || lowU.contains("only-audio")
+                        || lowU.contains("_aud") || lowU.contains("/aud/");
+                    boolean isHlsUrl = !isAsset && (path.endsWith(".m3u8") || path.endsWith(".m3u") || lowU.contains(".m3u8?")
+                        || lowU.contains("%2em3u8") || lowU.contains("m3u8-proxy") || (lowU.contains("m3u8") && !lowU.contains(".html")));
+                    boolean isDashUrl = !isAsset && (path.endsWith(".mpd") || lowU.contains(".mpd?") || lowU.contains("%2empd"));
+
+                    if (audioOnlyUrl) {
+                        if (isHlsUrl || lowU.contains("playlist") || lowU.contains("index")) {
+                            recordAudioTrack(gen, u, ref, orig, hdrs);
+                        }
+                    } else {
                         localSniffer.request(u, hdrs);
-                        String path = Sniffer.path(u).toLowerCase(Locale.ROOT);
-                        String ref = WebActivity.header(hdrs, "Referer");
-                        String orig = WebActivity.header(hdrs, "Origin");
-                        boolean isAsset = path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".png") || path.endsWith(".jpg")
-                            || path.endsWith(".jpeg") || path.endsWith(".webp") || path.endsWith(".svg") || path.endsWith(".woff")
-                            || path.endsWith(".woff2") || path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".ts")
-                            || path.endsWith(".m4s") || path.endsWith(".key") || path.endsWith(".wasm");
                         if (!isAsset) {
-                            boolean isHlsUrl = path.endsWith(".m3u8") || path.endsWith(".m3u") || lowU.contains(".m3u8?")
-                                || lowU.contains("%2em3u8") || lowU.contains("m3u8-proxy") || (lowU.contains("m3u8") && !lowU.contains(".html"));
-                            boolean isDashUrl = path.endsWith(".mpd") || lowU.contains(".mpd?") || lowU.contains("%2empd");
+                            String hostStr = r.getUrl().getHost();
+                            if (!r.isForMainFrame() && hostStr != null && !isPureAdHost(hostStr) && !lowU.contains("tmdb.org") && !lowU.contains("fonts.google")) {
+                                synchronized (recentNetUrls) {
+                                    if (recentNetUrls.size() >= 40) recentNetUrls.remove(0);
+                                    recentNetUrls.add(new NetRec(u, ref, orig, hdrs));
+                                }
+                            }
                             if (isHlsUrl) {
                                 boolean isVariant = lowU.contains("720p") || lowU.contains("1080p") || lowU.contains("480p") || lowU.contains("360p")
                                     || lowU.contains("tracks-v") || lowU.contains("video_") || lowU.contains("/video/") || lowU.contains("chunklist");
                                 boolean isMaster = !isVariant && (lowU.contains("master") || lowU.contains("playlist") || lowU.contains("manifest") || lowU.contains("index"));
-                                int prio = isMaster ? 72 : (isVariant ? 25 : 55);
+                                int prio = isMaster ? 72 : (isVariant ? 22 : 52);
                                 considerCandidate(gen, new StreamCand(u, "hls", prio, ref, orig, hdrs));
+                                peekAndClassifyM3u8(gen, u, ref, orig, hdrs);
                             } else if (isDashUrl) {
-                                considerCandidate(gen, new StreamCand(u, "dash", 90, ref, orig, hdrs));
+                                considerCandidate(gen, new StreamCand(u, "dash", 92, ref, orig, hdrs));
                             } else if (path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".mkv") || path.endsWith(".webm")) {
                                 if (!lowU.contains("preview") && !lowU.contains("trailer") && !lowU.contains("intro") && !lowU.contains("ad")) {
-                                    considerCandidate(gen, new StreamCand(u, "mp4", 44, ref, orig, hdrs));
+                                    considerCandidate(gen, new StreamCand(u, "mp4", 48, ref, orig, hdrs));
                                 }
                             }
                         }
@@ -1858,7 +1979,219 @@ final class StreamPreloader {
                     handoffWaiting = false;
                     if (gen == sessionGen && running && !holdForEpisode && readyResult == null) onStreamCaptured(gen);
                 };
-                main.postDelayed(handoffTask, 600L);
+                main.postDelayed(handoffTask, 1750L);
+            }
+        });
+    }
+
+    private static void recordAudioTrack(final int gen, final String u, final String ref, final String orig, final Map<String, String> hdrs) {
+        if (gen != sessionGen || u == null || !u.startsWith("http")) return;
+        boolean added = capturedAudioTracks.put(u, new NetRec(u, ref, orig, hdrs)) == null;
+        if (added) {
+            Log.i(TAG, "Captured separate audio track playlist (" + capturedAudioTracks.size() + "): " + u);
+        }
+    }
+
+    /** Infers clean audio track label (Hindi / English / Tamil / Telugu / Audio N) from an audio playlist URL. */
+    private static String inferAudioLabel(String u, int idx) {
+        String low = (u == null ? "" : u).toLowerCase(Locale.ROOT);
+        if (low.contains("hindi") || low.matches(".*[/_.\\-]hin([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]hi([/_.?\\-]|$).*")) return "Hindi";
+        if (low.contains("english") || low.matches(".*[/_.\\-]eng([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]en([/_.?\\-]|$).*")) return "English";
+        if (low.contains("tamil") || low.matches(".*[/_.\\-]tam([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]ta([/_.?\\-]|$).*")) return "Tamil";
+        if (low.contains("telugu") || low.matches(".*[/_.\\-]tel([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]te([/_.?\\-]|$).*")) return "Telugu";
+        if (low.contains("malayalam") || low.matches(".*[/_.\\-]mal([/_.?\\-]|$).*")) return "Malayalam";
+        if (low.contains("kannada") || low.matches(".*[/_.\\-]kan([/_.?\\-]|$).*")) return "Kannada";
+        if (low.contains("spanish") || low.matches(".*[/_.\\-]esp([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]es([/_.?\\-]|$).*")) return "Spanish";
+        if (low.contains("french") || low.matches(".*[/_.\\-]fre([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]fr([/_.?\\-]|$).*")) return "French";
+        if (low.contains("russian") || low.matches(".*[/_.\\-]rus([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]ru([/_.?\\-]|$).*")) return "Russian";
+        if (low.contains("japanese") || low.matches(".*[/_.\\-]jpn([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]ja([/_.?\\-]|$).*")) return "Japanese";
+        if (low.contains("korean") || low.matches(".*[/_.\\-]kor([/_.?\\-]|$).*") || low.matches(".*[/_.\\-]ko([/_.?\\-]|$).*")) return "Korean";
+        return idx == 0 ? "Original" : ("Audio " + (idx + 1));
+    }
+
+    /** Reads first 32KB of a candidate URL off-main-thread with exact WebView cookies & headers. */
+    private static String fetchSnippet(String url, String ref, String orig, Map<String, String> hdrs) {
+        java.net.HttpURLConnection c = null;
+        try {
+            java.net.URL target = new java.net.URL(url);
+            c = (java.net.HttpURLConnection) target.openConnection(Warp.proxyFor(target.getHost()));
+            c.setConnectTimeout(4500);
+            c.setReadTimeout(5500);
+            c.setInstanceFollowRedirects(true);
+            String ua = AdWebHelper.cleanChromeUa(null);
+            c.setRequestProperty("User-Agent", ua);
+            if (ref != null && ref.startsWith("http")) c.setRequestProperty("Referer", ref);
+            if (orig != null && orig.startsWith("http")) c.setRequestProperty("Origin", orig);
+            if (hdrs != null) {
+                for (Map.Entry<String, String> e : hdrs.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null && !e.getKey().equalsIgnoreCase("Range")) {
+                        c.setRequestProperty(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            String ck = CookieManager.getInstance().getCookie(url);
+            if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            try (java.io.InputStream in = c.getInputStream()) {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int total = 0;
+                for (int n; (n = in.read(buf)) > 0 && total < 32768; ) {
+                    bos.write(buf, 0, n);
+                    total += n;
+                }
+                return bos.toString("UTF-8");
+            }
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** Java-side Master vs Video-Only Variant verifier: NEVER lets a silent 720p media playlist beat a Multi-Audio Master! */
+    private static void peekAndClassifyM3u8(final int gen, final String u, final String ref, final String orig, final Map<String, String> hdrs) {
+        if (gen != sessionGen || u == null || !u.startsWith("http") || !peekedUrls.add(u)) return;
+        App.io.execute(() -> {
+            if (gen != sessionGen) return;
+            String body = fetchSnippet(u, ref, orig, hdrs);
+            if (gen != sessionGen || body == null || body.length() < 7) return;
+            String s = body.trim();
+            if (s.startsWith("#EXTM3U")) {
+                boolean hasVar = s.contains("#EXT-X-STREAM-INF");
+                boolean hasAud = s.contains("#EXT-X-MEDIA") && s.contains("TYPE=AUDIO");
+                if (hasVar) {
+                    int prio = hasAud ? 100 : 86;
+                    Log.i(TAG, "Java peek CONFIRMED MASTER HLS [prio=" + prio + "]: " + u);
+                    considerCandidate(gen, new StreamCand(u, "hls", prio, ref, orig, hdrs));
+                } else if (s.contains("#EXTINF")) {
+                    // Check if audio-only media playlist!
+                    String lowBody = s.toLowerCase(Locale.ROOT);
+                    if (lowBody.contains("/audio") || lowBody.contains("audio_") || lowBody.contains(".aac") || lowBody.contains(".m4a")) {
+                        recordAudioTrack(gen, u, ref, orig, hdrs);
+                    } else {
+                        // Video-only media playlist! Immediately scan recent non-asset URLs to find its hidden Master Playlist!
+                        probeRecentForMaster(gen);
+                    }
+                }
+            } else if (s.contains("<MPD")) {
+                Log.i(TAG, "Java peek CONFIRMED DASH MPD: " + u);
+                considerCandidate(gen, new StreamCand(u, "dash", 94, ref, orig, hdrs));
+            }
+        });
+    }
+
+    /** Probes up to 8 recent non-asset requests (even obfuscated URLs without .m3u8!) to uncover hidden Master Playlists! */
+    private static void probeRecentForMaster(final int gen) {
+        if (gen != sessionGen) return;
+        final List<NetRec> snap;
+        synchronized (recentNetUrls) {
+            snap = new ArrayList<>(recentNetUrls);
+        }
+        int checked = 0;
+        for (int i = snap.size() - 1; i >= 0 && checked < 8; i--) {
+            NetRec rec = snap.get(i);
+            if (rec == null || rec.url == null || !rec.url.startsWith("http")) continue;
+            if (!peekedUrls.add(rec.url)) continue;
+            checked++;
+            final NetRec target = rec;
+            App.io.execute(() -> {
+                if (gen != sessionGen) return;
+                String body = fetchSnippet(target.url, target.referer, target.origin, target.headers);
+                if (gen != sessionGen || body == null || body.length() < 7) return;
+                String s = body.trim();
+                if (s.startsWith("#EXTM3U")) {
+                    boolean hasVar = s.contains("#EXT-X-STREAM-INF");
+                    boolean hasAud = s.contains("#EXT-X-MEDIA") && s.contains("TYPE=AUDIO");
+                    if (hasVar) {
+                        int prio = hasAud ? 100 : 86;
+                        Log.i(TAG, "FOUND HIDDEN MASTER PLAYLIST [prio=" + prio + "]: " + target.url);
+                        considerCandidate(gen, new StreamCand(target.url, "hls", prio, target.referer, target.origin, target.headers));
+                    } else if (s.contains("#EXTINF") && (s.toLowerCase(Locale.ROOT).contains("audio") || s.toLowerCase(Locale.ROOT).contains(".aac") || s.toLowerCase(Locale.ROOT).contains(".m4a"))) {
+                        recordAudioTrack(gen, target.url, target.referer, target.origin, target.headers);
+                    }
+                } else if (s.contains("<MPD")) {
+                    Log.i(TAG, "FOUND HIDDEN DASH MASTER: " + target.url);
+                    considerCandidate(gen, new StreamCand(target.url, "dash", 94, target.referer, target.origin, target.headers));
+                }
+            });
+        }
+    }
+
+    /** Synthesizes a local Master .m3u8 merging a video-only HLS playlist with all captured separate audio playlists (100% full sound + dubs!). */
+    private static StreamCand synthesizeMasterWithAudio(int gen, StreamCand videoCand) {
+        if (App.app == null || videoCand == null || videoCand.url == null || !videoCand.url.startsWith("http")) return null;
+        List<NetRec> auds;
+        synchronized (capturedAudioTracks) {
+            auds = new ArrayList<>(capturedAudioTracks.values());
+        }
+        if (auds.isEmpty()) return null;
+        try {
+            StringBuilder m3u = new StringBuilder("#EXTM3U
+#EXT-X-VERSION:4
+");
+            for (int i = 0; i < auds.size(); i++) {
+                NetRec ar = auds.get(i);
+                String name = inferAudioLabel(ar.url, i);
+                boolean def = (i == 0);
+                m3u.append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="").append(name)
+                   .append("",DEFAULT=").append(def ? "YES" : "NO")
+                   .append(",AUTOSELECT=").append(def ? "YES" : "NO")
+                   .append(",URI="").append(ar.url).append(""
+");
+            }
+            m3u.append("#EXT-X-STREAM-INF:BANDWIDTH=2800000,AUDIO="aud"
+")
+               .append(videoCand.url).append("
+");
+            java.io.File f = new java.io.File(App.app.getCacheDir(), "ghost_merged_" + gen + "_" + (++blobSeq) + ".m3u8");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                fos.write(m3u.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Log.i(TAG, "Synthesized Video+Audio Master M3U8 (" + auds.size() + " audio tracks): " + f.getName());
+            return new StreamCand(Uri.fromFile(f).toString(), "hls", 96, videoCand.referer, videoCand.origin, videoCand.headers);
+        } catch (Throwable t) {
+            Log.w(TAG, "synthesizeMasterWithAudio failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Automatic Silent-Video Audio Rescue: called by PlayerActivity if ExoPlayer plays video with 0 audio tracks (e.g. VidRift 720p video-only)!
+     * 1. Probes all recent intercepted URLs for any hidden Multi-Audio Master Playlist.
+     * 2. If separate audio tracks were captured, immediately merges Video + Audio into a Master M3U8 and hot-upgrades ExoPlayer!
+     * 3. Briefly wakes hidden WebView (muted) for 3.2s to catch any late audio/master playlist and upgrades automatically!
+     */
+    static void rescueSilentStream() {
+        main.post(() -> {
+            final int gen = sessionGen;
+            Log.i(TAG, "Silent-Stream Auto-Rescue triggered! (bestCand prio=" + (bestCand != null ? bestCand.priority : -1) + ", audioTracks=" + capturedAudioTracks.size() + ")");
+            probeRecentForMaster(gen);
+            if (bestCand != null && bestCand.priority < 80 && !capturedAudioTracks.isEmpty()) {
+                StreamCand merged = synthesizeMasterWithAudio(gen, bestCand);
+                if (merged != null) {
+                    considerCandidate(gen, merged);
+                    return;
+                }
+            }
+            if (headless != null) {
+                cancelDelayedPause();
+                try {
+                    mountWebViewToActiveHost(headless);
+                    headless.onResume();
+                    headless.resumeTimers();
+                    headless.evaluateJavascript("postMessage({fp:'release'},'*');postMessage({fp:'hgplay',d:0},'*');document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.play().catch(function(){});}catch(e){}});", null);
+                } catch (Throwable ignored) { }
+                main.postDelayed(() -> {
+                    if (gen != sessionGen) return;
+                    probeRecentForMaster(gen);
+                    if (bestCand != null && bestCand.priority < 80 && !capturedAudioTracks.isEmpty()) {
+                        StreamCand merged = synthesizeMasterWithAudio(gen, bestCand);
+                        if (merged != null) considerCandidate(gen, merged);
+                    }
+                    if (!running) pauseHeadlessQuietly();
+                }, 3200L);
             }
         });
     }
@@ -1946,6 +2279,13 @@ final class StreamPreloader {
             chosen = new StreamCand(h.url, m, h.dash ? 88 : 40, WebActivity.header(h.headers, "Referer"), WebActivity.header(h.headers, "Origin"), h.headers);
         }
         if (chosen == null || chosen.url == null || chosen.url.isEmpty()) return;
+        if (chosen.priority < 80 && !capturedAudioTracks.isEmpty() && !"mp4".equals(chosen.mime) && !"dash".equals(chosen.mime)) {
+            StreamCand merged = synthesizeMasterWithAudio(gen, chosen);
+            if (merged != null) {
+                chosen = merged;
+                bestCand = merged;
+            }
+        }
         if (sniffer != null && h != null) sniffer.handedOff(h);
         deliveredForSession = true;
         deliveredPriority = chosen.priority;
@@ -1992,7 +2332,7 @@ final class StreamPreloader {
                     if (ml != null) ml.run();
                 }
             };
-            main.postDelayed(delayedPauseTask, 5800L);
+            main.postDelayed(delayedPauseTask, 6500L);
         }
 
         // If PlayerActivity is ALREADY waiting on screen, hand over immediately (zero delay)!
@@ -2284,6 +2624,9 @@ final class StreamPreloader {
         pQualities.clear();
         pAudios.clear();
         pApiUrls.clear();
+        recentNetUrls.clear();
+        capturedAudioTracks.clear();
+        peekedUrls.clear();
         deepScanning = false;
         bestCand = null;
         deliveredPriority = 0;
@@ -2323,6 +2666,14 @@ final class StreamPreloader {
             if (referer != null && !referer.isEmpty()) h.put("Referer", referer);
             if (origin != null && !origin.isEmpty()) h.put("Origin", origin);
             considerCandidate(gen, new StreamCand(url, mime, priority, referer, origin, h));
+        }
+
+        @JavascriptInterface public void ghostAudio(String url, String referer, String origin) {
+            if (gen != sessionGen || url == null || !url.startsWith("http")) return;
+            Map<String, String> h = new HashMap<>();
+            if (referer != null && !referer.isEmpty()) h.put("Referer", referer);
+            if (origin != null && !origin.isEmpty()) h.put("Origin", origin);
+            recordAudioTrack(gen, url, referer, origin, h);
         }
 
         @JavascriptInterface public void ghostBlobM3u8(String text, int priority, String pageUrl, String origin) {
@@ -2400,7 +2751,6 @@ final class StreamPreloader {
             if (clean.length() < 2 || clean.length() > 52) return;
             if (JUNK_LBL.matcher(clean).matches()) return;
             if ("q".equals(kind) && !QUAL_ONLY.matcher(clean).matches()) return;
-            if ("a".equals(kind) && WORLD_SUB_ONLY.matcher(clean).matches()) return;
             if ("s".equals(kind) && WORLD_SUB_ONLY.matcher(clean).matches()) return;
             String low = clean.toLowerCase(Locale.ROOT);
             String existingKey = null;

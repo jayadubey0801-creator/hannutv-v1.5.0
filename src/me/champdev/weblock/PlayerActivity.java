@@ -117,6 +117,8 @@ public class PlayerActivity extends Activity {
     String pendingCastAudioLang = "", pendingCastAudioLabel = "", pendingCastAudioId = "";
     boolean pendingCastAudioDone = false;
     int exoRetryCount = 0;
+    String origHeadersJson = null;
+    boolean silentRescueTried = false;
     final java.util.Set<String> exoFailedInnerKeys = new java.util.HashSet<>();
     // Zero-allocation reusable buffers for 0.1s (100ms) real-time 8-zone RGB extraction
     android.graphics.Bitmap rgbSampleBmp;
@@ -235,6 +237,8 @@ public class PlayerActivity extends Activity {
         if (intent == null) return;
         setIntent(intent);
         exoRetryCount = 0;
+        origHeadersJson = null;
+        silentRescueTried = false;
         exoFailedInnerKeys.clear();
         if (title != null) {
             String t = Home.cleanDisplayTitle(intent.getStringExtra("title"));
@@ -1475,7 +1479,7 @@ public class PlayerActivity extends Activity {
                 spinner.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
                 if (s == Player.STATE_READY && getIntent().hasExtra("mime")) Iptv.played(channel());
                 if (s == Player.STATE_READY && !scrobbled && player.getPlayWhenReady()) { scrobbled = true; scrobble("start"); }
-                if (s == Player.STATE_READY) { applyCastAudioIfPending(); }
+                if (s == Player.STATE_READY) { applyCastAudioIfPending(); checkSilentStreamRescue(); }
                 if (s == Player.STATE_READY && !subsTried) { subsTried = true; autoSubs(); loadSkips(); }
                 if (s == Player.STATE_ENDED) {
                     resume.remove(base);
@@ -1511,7 +1515,7 @@ public class PlayerActivity extends Activity {
                 refreshChips();
             }
 
-            @Override public void onTracksChanged(Tracks t) { applyCastAudioIfPending(); refreshChips(); }
+            @Override public void onTracksChanged(Tracks t) { applyCastAudioIfPending(); checkSilentStreamRescue(); refreshChips(); }
 
             @Override public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters p) { refreshChips(); }
 
@@ -2990,10 +2994,39 @@ public class PlayerActivity extends Activity {
         renderPortraitSiteServers();
     }
 
-    /** Smart Auto-Recovery for ExoPlayer playback errors (fixes VidQueen 1s crash & TV WARP/Origin mismatches!):
-     *  Step 1: Strip Origin header & flip WARP/Direct once, then resume at same timestamp.
-     *  Step 2: If an untried inner sub-server exists (e.g. VidQueen Jet/Bloodstone, VidStuck Orion), auto-switch to it!
-     *  Step 3: Only show "Change your server" if all retries fail. */
+    /** Detects silent video-only HLS streams (e.g. VidRift 720p video-only) & auto-rescues with Master / merged Audio+Video! */
+    void checkSilentStreamRescue() {
+        if (silentRescueTried || player == null || isFinishing() || getIntent().hasExtra("mime") || getIntent().getBooleanExtra("directCast", false)) return;
+        if (player.getPlaybackState() != Player.STATE_READY) return;
+        Tracks tr = player.getCurrentTracks();
+        int vCnt = 0, aCnt = 0;
+        for (Tracks.Group g : tr.getGroups()) {
+            if (g.getType() == C.TRACK_TYPE_VIDEO && g.length > 0) vCnt++;
+            else if (g.getType() == C.TRACK_TYPE_AUDIO && g.length > 0) aCnt++;
+        }
+        if (vCnt > 0 && aCnt == 0) {
+            silentRescueTried = true;
+            final ExoPlayer snapPlayer = player;
+            App.main.postDelayed(() -> {
+                if (isFinishing() || player == null || player != snapPlayer) return;
+                int a2 = 0;
+                for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
+                    if (g.getType() == C.TRACK_TYPE_AUDIO && g.length > 0) a2++;
+                }
+                if (a2 == 0) {
+                    Log.i(TAG, "Silent video-only stream detected -> triggering StreamPreloader.rescueSilentStream()!");
+                    StreamPreloader.rescueSilentStream();
+                }
+            }, 850L);
+        }
+    }
+
+    /** 4-Step Self-Healing Recovery for ExoPlayer playback errors (fixes VidStuck / VidQueen 1s crash & CDN header rejections!):
+     *  Step 1: Strip Origin header only (keep Referer + same WARP route).
+     *  Step 2: Restore original headers & flip WARP/Direct route.
+     *  Step 3: Clean User-Agent-only headers (fixes CDNs that reject cross-origin Referer).
+     *  Step 4: Auto-switch to next untried inner sub-server (Orion / Atlas / Lyra / Jet / Bloodstone...).
+     *  Step 5: Show "Change your server" ONLY if all 4 stages fail. */
     void handleExoPlayerError(PlaybackException e) {
         if (isFinishing()) return;
         if (getIntent().hasExtra("mime")) {
@@ -3003,25 +3036,31 @@ public class PlayerActivity extends Activity {
             return;
         }
         String curUrl = getIntent().getStringExtra("url");
-        if (exoRetryCount == 0 && curUrl != null && !curUrl.isEmpty()) {
-            exoRetryCount = 1;
+        if (origHeadersJson == null) {
+            String hs = getIntent().getStringExtra("headers");
+            origHeadersJson = (hs != null && hs.trim().startsWith("{")) ? hs : "{}";
+        }
+        if (curUrl != null && !curUrl.isEmpty() && exoRetryCount < 3) {
+            exoRetryCount++;
             long pos = player != null ? Math.max(0L, player.getCurrentPosition()) : 0L;
             if (pos > 0) { carryMs = pos; carryAt = SystemClock.elapsedRealtime(); }
-            // Strip Origin header (many embed CDNs reject Origin on HLS segments!) and toggle WARP/Direct if WARP is ON
             try {
-                String hs = getIntent().getStringExtra("headers");
-                if (hs != null && hs.trim().startsWith("{")) {
-                    JSONObject ho = new JSONObject(hs);
+                JSONObject ho = new JSONObject(origHeadersJson);
+                if (exoRetryCount == 1) {
                     ho.remove("Origin");
                     ho.remove("origin");
                     getIntent().putExtra("headers", ho.toString());
+                } else if (exoRetryCount == 2) {
+                    getIntent().putExtra("headers", origHeadersJson);
+                    if (Warp.state == Warp.State.ON) Warp.direct = !Warp.direct;
+                } else {
+                    JSONObject clean = new JSONObject();
+                    if (ho.has("User-Agent")) clean.put("User-Agent", ho.getString("User-Agent"));
+                    getIntent().putExtra("headers", clean.toString());
                 }
             } catch (Throwable ignored) { }
-            if (Warp.state == Warp.State.ON) {
-                Warp.direct = !Warp.direct;
-            }
-            Log.i(TAG, "Auto-recovering stream (retry #1, direct=" + Warp.direct + "): " + curUrl);
-            say("Reconnecting stream...", 1800);
+            Log.i(TAG, "Self-healing stream (retry #" + exoRetryCount + ", direct=" + Warp.direct + "): " + curUrl);
+            say("Reconnecting stream...", 1500);
             if (player != null) { try { player.release(); } catch (Throwable ignored) { } player = null; }
             activeMeter = meter;
             startPlayer(curUrl);
@@ -3036,6 +3075,8 @@ public class PlayerActivity extends Activity {
                 if (!v[1].isEmpty()) { exoFailedInnerKeys.add(k); continue; }
                 if (exoFailedInnerKeys.add(k)) {
                     exoRetryCount = 0;
+                    origHeadersJson = null;
+                    silentRescueTried = false;
                     Log.i(TAG, "Auto-failing over to inner server: " + v[0]);
                     say("Switching to " + v[0] + "...", 1800);
                     triggerPageOption(k, "s", v[0]);
@@ -3115,6 +3156,8 @@ public class PlayerActivity extends Activity {
 
         // Update this Activity's Intent with the active server's stream metadata (so Download, Cast, Resume work!)
         exoRetryCount = 0;
+        origHeadersJson = null;
+        silentRescueTried = false;
         Intent in = getIntent();
         in.removeExtra("usePreload");
         in.putExtra("url", res.url);
@@ -3224,7 +3267,7 @@ public class PlayerActivity extends Activity {
                 spinner.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
                 if (s == Player.STATE_READY && getIntent().hasExtra("mime")) Iptv.played(channel());
                 if (s == Player.STATE_READY && !scrobbled && p.getPlayWhenReady()) { scrobbled = true; scrobble("start"); }
-                if (s == Player.STATE_READY) { applyCastAudioIfPending(); }
+                if (s == Player.STATE_READY) { applyCastAudioIfPending(); checkSilentStreamRescue(); }
                 if (s == Player.STATE_READY && !subsTried) { subsTried = true; autoSubs(); loadSkips(); }
                 if (s == Player.STATE_ENDED) {
                     resume.remove(base);
@@ -3251,7 +3294,7 @@ public class PlayerActivity extends Activity {
                 }
                 fit(); updatePip(); refreshChips();
             }
-            @Override public void onTracksChanged(Tracks t) { applyCastAudioIfPending(); refreshChips(); }
+            @Override public void onTracksChanged(Tracks t) { applyCastAudioIfPending(); checkSilentStreamRescue(); refreshChips(); }
             @Override public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters pp) { refreshChips(); }
             @Override public void onCues(CueGroup group) { showCues(group); }
             @Override public void onPlayerError(PlaybackException e) {
@@ -4368,6 +4411,8 @@ public class PlayerActivity extends Activity {
         }
 
         exoRetryCount = 0;
+        origHeadersJson = null;
+        silentRescueTried = false;
         exoFailedInnerKeys.clear();
         activeGhostServerKey = key;
         getIntent().putExtra("site", "GhostFlix");
