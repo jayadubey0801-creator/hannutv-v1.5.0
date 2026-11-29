@@ -2852,7 +2852,7 @@ public class PlayerActivity extends Activity {
                 t.name = cleanName;
             }
             if (t == null && !cleanName.isEmpty() && !getIntent().hasExtra("mime")) {
-                String foundId = Subs.imdbFor(cleanName.replaceAll("(?i)\b(S\d+\s*E\d+|season \d+|episode \d+)\b.*", "").trim(), isSeries);
+                String foundId = Subs.imdbFor(cleanName.replaceAll("(?i)\\b(S\\d+\\s*E\\d+|season \\d+|episode \\d+)\\b.*", "").trim(), isSeries);
                 if (foundId != null && foundId.startsWith("tt")) {
                     t = new Catalog.Title();
                     t.id = foundId;
