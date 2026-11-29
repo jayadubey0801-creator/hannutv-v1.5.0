@@ -2128,23 +2128,18 @@ final class StreamPreloader {
         }
         if (auds.isEmpty()) return null;
         try {
-            StringBuilder m3u = new StringBuilder("#EXTM3U
-#EXT-X-VERSION:4
-");
+            StringBuilder m3u = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:4\n");
             for (int i = 0; i < auds.size(); i++) {
                 NetRec ar = auds.get(i);
                 String name = inferAudioLabel(ar.url, i);
                 boolean def = (i == 0);
-                m3u.append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="").append(name)
-                   .append("",DEFAULT=").append(def ? "YES" : "NO")
+                m3u.append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"").append(name)
+                   .append("\",DEFAULT=").append(def ? "YES" : "NO")
                    .append(",AUTOSELECT=").append(def ? "YES" : "NO")
-                   .append(",URI="").append(ar.url).append(""
-");
+                   .append(",URI=\"").append(ar.url).append("\"\n");
             }
-            m3u.append("#EXT-X-STREAM-INF:BANDWIDTH=2800000,AUDIO="aud"
-")
-               .append(videoCand.url).append("
-");
+            m3u.append("#EXT-X-STREAM-INF:BANDWIDTH=2800000,AUDIO=\"aud\"\n")
+               .append(videoCand.url).append("\n");
             java.io.File f = new java.io.File(App.app.getCacheDir(), "ghost_merged_" + gen + "_" + (++blobSeq) + ".m3u8");
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
                 fos.write(m3u.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
