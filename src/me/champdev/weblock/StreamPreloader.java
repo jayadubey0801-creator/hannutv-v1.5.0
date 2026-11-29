@@ -2,13 +2,18 @@ package me.champdev.weblock;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.MutableContextWrapper;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
@@ -19,6 +24,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -55,21 +61,23 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 1Gbps-Speed Background Stream Pre-Extractor + Auto-Server-Failover + Hot ExoPlayer Pre-Bufferer:
- * - Starts automatically the moment the 15-second Ad opens!
- * - Blocks 90% of non-video page bloat (images, fonts, CSS, trackers, ads) in a headless WebView so
- *   stream extraction finishes in 1-3 seconds!
- * - If Server 1 has no video or stalls (>5.5s), automatically switches to Server 2, then Server 3...
- *   right inside the 15-second ad window!
- * - Once a stream is captured, immediately destroys the WebView and spins up a muted ExoPlayer in the
- *   background that plays ~1 second to decode & warm the buffer, then pauses ready for 0.1s instant start
- *   the second the user clicks Skip Ad!
- * - Also powers instant in-place server switching inside PlayerActivity with ZERO duplicate players!
+ * Unified Full-Parity Background Stream Extractor + Auto-Server-Failover + Hot ExoPlayer Pre-Bufferer:
+ * - Uses the EXACT SAME full-size attached WebView, WARP routing, Cloudflare auto-bypass, AdBlock,
+ *   frame.js, autosearch.js, episode picker, and real MotionEvent tap engine as WebActivity ("bahar se")!
+ * - Mounts its hidden WebView inside a real MATCH_PARENT x MATCH_PARENT background container in
+ *   AdActivity and PlayerActivity (behind opaque UI layers) so Chromium renders at full viewport size
+ *   (IntersectionObserver, getBoundingClientRect, React/Vue embeds, and <video> all work 100%!).
+ * - Starts automatically from Server 1 during the 15s Ad, auto-switches Server 1 -> 2 -> 3 -> ... -> 10
+ *   if any server fails, pre-buffers a muted ExoPlayer for 0.1s instant playback on Skip Ad, AND powers
+ *   100%-working in-place switching for ALL 30 servers inside PlayerActivity with ZERO duplicate players!
  */
 final class StreamPreloader {
     private static final String TAG = "StreamPreloader";
-    private static final long SERVER_TIMEOUT_MS = 4500L;
-    private static final long SEARCH_SERVER_TIMEOUT_MS = 7000L;
+    private static final long AUTO_SERVER_TIMEOUT_MS = 8000L;
+    private static final long AUTO_SEARCH_TIMEOUT_MS = 11000L;
+    private static final long MANUAL_SERVER_TIMEOUT_MS = 18000L;
+    private static final long MANUAL_SEARCH_TIMEOUT_MS = 22000L;
+    private static final long EXO_STALL_TIMEOUT_MS = 7500L;
     private static final int MAX_AUTO_SERVERS = 10;
 
     interface StatusListener {
@@ -135,11 +143,15 @@ final class StreamPreloader {
     private static int queueIdx = 0;
     private static boolean autoFailover = true;
 
+    private static ViewGroup activeHost;
+    private static MutableContextWrapper headlessCtx;
     private static WebView headless;
     private static Sniffer sniffer;
     private static String frameHook;
     private static String pendingQuery, pendingPick;
     private static int searchTries;
+    private static int[] pendingEpAfterLoad;
+    private static boolean holdForEpisode, episodeFound;
     private static TargetServer curSite;
     private static int curServerNum;
     private static String curPageUrl = "", curPageTitle = "", curPoster = "";
@@ -156,7 +168,7 @@ final class StreamPreloader {
     private static Runnable warmPauseTask;
     private static Runnable exoStallTimeoutTask;
 
-    /** Ultra-fast ExoPlayer LoadControl tuned for instant 0.35s playback start & smooth 1Gbps-feel seeking. */
+    /** Ultra-fast ExoPlayer LoadControl tuned for instant 0.35s playback start & smooth seeking. */
     static DefaultLoadControl fastLoadControl() {
         int bytes = PlayerStats.bufferBytes(Runtime.getRuntime().maxMemory());
         return new DefaultLoadControl.Builder()
@@ -165,6 +177,65 @@ final class StreamPreloader {
             .setTargetBufferBytes(bytes)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build();
+    }
+
+    /** Creates an invisible full-screen background host container (place at index 0 behind opaque UI!). */
+    static FrameLayout createHostContainer(Context c) {
+        FrameLayout host = new FrameLayout(c) {
+            @Override public boolean onInterceptTouchEvent(MotionEvent ev) { return true; }
+            @Override public boolean onTouchEvent(MotionEvent ev) { return false; }
+        };
+        host.setFocusable(false);
+        host.setFocusableInTouchMode(false);
+        host.setClickable(false);
+        host.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        host.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        return host;
+    }
+
+    /** Mounts the live extractor WebView into the active screen's full-size host so Chromium renders at full viewport size! */
+    static void attachHost(ViewGroup host) {
+        if (host == null) return;
+        activeHost = host;
+        if (headless != null) {
+            mountWebViewToActiveHost(headless);
+        }
+    }
+
+    /** Safely detaches the host when an Activity is destroyed (never leaks Activity window!). */
+    static void detachHost(ViewGroup host) {
+        if (host == null) return;
+        if (headless != null && headless.getParent() == host) {
+            try { host.removeView(headless); } catch (Throwable ignored) { }
+            if (headlessCtx != null && App.app != null) {
+                try { headlessCtx.setBaseContext(App.app); } catch (Throwable ignored) { }
+            }
+        }
+        if (activeHost == host) activeHost = null;
+    }
+
+    private static void mountWebViewToActiveHost(WebView wv) {
+        if (wv == null || activeHost == null) return;
+        try {
+            if (wv.getParent() != activeHost) {
+                if (wv.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) wv.getParent()).removeView(wv);
+                }
+                if (headlessCtx != null && activeHost.getContext() != null) {
+                    headlessCtx.setBaseContext(activeHost.getContext());
+                }
+                wv.setVisibility(View.VISIBLE);
+                wv.setAlpha(1f);
+                wv.setFocusable(false);
+                wv.setFocusableInTouchMode(false);
+                activeHost.addView(wv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            wv.onResume();
+            wv.resumeTimers();
+        } catch (Throwable t) {
+            Log.w(TAG, "mountWebViewToActiveHost: " + t.getMessage());
+        }
     }
 
     static boolean isStealthWebIntent(Intent in) {
@@ -214,7 +285,7 @@ final class StreamPreloader {
         return r;
     }
 
-    /** Starts background preloading with automatic server failover during the 15-second Ad! */
+    /** Starts background preloading from Server 1 with automatic failover during the 15-second Ad! */
     static void startForWebIntent(Context ctx, Intent webIntent) {
         if (ctx == null || webIntent == null) return;
         main.post(() -> {
@@ -233,18 +304,22 @@ final class StreamPreloader {
                 markAllFailed(gen);
                 return;
             }
-            emitStatus("Preparing Movie (Server " + queue.get(0).num + ")...", false);
+            emitStatus("Loading Server " + queue.get(0).num + "...", false);
             tryNextServer(gen);
         });
     }
 
-    /** Switches to a specific Server (1..30) directly inside PlayerActivity without spawning a new activity! */
+    /** Switches to ANY Server (1..30) directly inside PlayerActivity using the EXACT same engine as outside! */
     static void switchServerDirect(Context ctx, Intent metaIntent, Sites.Site targetSite, int serverNum, boolean allowAutoFailover, ReadyCallback cb) {
         if (ctx == null || metaIntent == null || targetSite == null) return;
         main.post(() -> {
             cancelAllInternal(true);
             final int gen = ++sessionGen;
             baseIntent = new Intent(metaIntent);
+            // CRITICAL: Always clear stale URL from previous server so Sites.deeplink() builds the fresh server link!
+            baseIntent.removeExtra("url");
+            baseIntent.putExtra("site", targetSite.name);
+            baseIntent.putExtra("siteUrl", targetSite.url);
             autoFailover = allowAutoFailover;
             readyCallback = cb;
             running = true;
@@ -253,7 +328,7 @@ final class StreamPreloader {
             queue.clear();
             queueIdx = 0;
 
-            buildServerQueue(metaIntent, targetSite, serverNum);
+            buildServerQueue(baseIntent, targetSite, serverNum);
             if (queue.isEmpty()) {
                 markAllFailed(gen);
                 return;
@@ -268,20 +343,9 @@ final class StreamPreloader {
         boolean isSeries = in.getBooleanExtra("series", false) || in.getIntExtra("episode", 0) > 0;
         String wantSiteUrl = explicitFirst != null ? explicitFirst.url : String.valueOf(in.getStringExtra("siteUrl"));
 
-        // Match TitleActivity.options() exact ordering
-        List<Sites.Site> row = Sites.load().get(isAnime ? Cats.ANIME : isSeries ? Cats.TV : Cats.MOVIES);
-        if (isAnime && (row == null || row.isEmpty())) row = Sites.load().get(Cats.TV);
-        if (row != null) {
-            String kind = isAnime ? "anime" : isSeries ? "tv" : "movie";
-            row = new ArrayList<>(row);
-            row.sort(java.util.Comparator.comparing(s -> !Sites.hasLink(s.url, kind)));
-        }
-        List<Sites.Site> all = new ArrayList<>();
-        all.addAll(Sites.favorites());
-        if (row != null) for (Sites.Site s : row) if (!Sites.has(all, s.url) && all.size() < 30) all.add(s);
-        all = Home.swapFirstTwo(all);
+        // Exact unified Server 1..30 list shared with TitleActivity & PlayerActivity!
+        List<Sites.Site> all = TitleActivity.serverOptions(isSeries, isAnime);
 
-        // 1. ALWAYS start from Server 1 by default (unless user explicitly tapped a specific server card!)
         boolean forceS1 = explicitFirst == null && in.getBooleanExtra("forceServer1", false);
         int startIdx = forceS1 ? 0 : -1;
         if (startIdx < 0) {
@@ -301,7 +365,6 @@ final class StreamPreloader {
             queue.add(new TargetServer(String.valueOf(in.getStringExtra("site")), wantSiteUrl, 1));
         }
 
-        // 2. Add backup servers for automatic failover inside the 15s ad!
         if (autoFailover) {
             for (int i = 0; i < all.size() && queue.size() < MAX_AUTO_SERVERS; i++) {
                 Sites.Site s = all.get(i);
@@ -333,36 +396,50 @@ final class StreamPreloader {
         pAudios.clear();
         curPageUrl = "";
         curPageTitle = "";
+        pendingEpAfterLoad = null;
+        holdForEpisode = false;
+        episodeFound = false;
         curPoster = baseIntent != null ? String.valueOf(baseIntent.getStringExtra("poster")) : "";
         if ("null".equals(curPoster)) curPoster = "";
 
         emitStatus(queueIdx == 1
-            ? ("Loading Server " + curServerNum + "...")
+            ? ("Connecting to Server " + curServerNum + "...")
             : ("Auto-switching to Server " + curServerNum + "..."), false);
 
-        // Compute direct link (movie/episode/anime) or search fallback on background thread
         final TargetServer site = curSite;
         final Intent in = baseIntent;
         App.io.execute(() -> {
-            String targetUrl = resolveTargetUrl(site, in);
-            boolean needsSearch = (targetUrl == null || targetUrl.equals(site.url)) && in != null && in.getStringExtra("name") != null;
-            if (targetUrl == null) targetUrl = site.url;
-            final String finalUrl = targetUrl;
-            final boolean isSearch = needsSearch;
+            ResolvedTarget rt = resolveTargetUrl(site, in);
             main.post(() -> {
                 if (gen != sessionGen) return;
-                loadInHeadless(gen, site, finalUrl, isSearch);
+                loadInHeadless(gen, site, rt);
             });
         });
     }
 
-    private static String resolveTargetUrl(TargetServer site, Intent in) {
-        if (in == null) return site.url;
-        // If this is the exact initial site & intent already has a direct URL (e.g. Continue Watching), use it!
+    private static final class ResolvedTarget {
+        String url;
+        boolean needsSearch;
+        int epSeason, epNumber;
+        boolean needPressEpisode;
+    }
+
+    private static ResolvedTarget resolveTargetUrl(TargetServer site, Intent in) {
+        ResolvedTarget out = new ResolvedTarget();
+        out.url = site.url;
+        if (in == null) return out;
+
+        // Only reuse an explicit page URL if it came from Continue Watching on this exact same site (never a raw .m3u8/.mp4!)
         String origSiteUrl = in.getStringExtra("siteUrl");
         String origUrl = in.getStringExtra("url");
-        if (origSiteUrl != null && origSiteUrl.equals(site.url) && origUrl != null && origUrl.startsWith("http") && !origUrl.equals(site.url)) {
-            return origUrl;
+        if (origSiteUrl != null && origSiteUrl.equals(site.url)
+            && origUrl != null && origUrl.startsWith("http")
+            && !origUrl.equals(site.url)
+            && WebActivity.sameSite(origUrl, site.url)
+            && !origUrl.toLowerCase(Locale.ROOT).contains(".m3u8")
+            && !origUrl.toLowerCase(Locale.ROOT).contains(".mpd")) {
+            out.url = origUrl;
+            return out;
         }
 
         Catalog.Title t = new Catalog.Title();
@@ -376,6 +453,24 @@ final class StreamPreloader {
         if ("null".equals(t.year)) t.year = "";
         t.anime = in.getBooleanExtra("anime", false);
         t.type = (in.getBooleanExtra("series", false) || in.getIntExtra("episode", 0) > 0) ? "series" : "movie";
+
+        // Auto-resolve missing TMDB or IMDb ID so EVERY server's Sites.deeplink() works identically to TitleActivity!
+        if (t.tmdb.isEmpty() && (!t.id.isEmpty() || !t.name.isEmpty())) {
+            int tid = HannuTmdb.resolveTmdbId(t.id, "", t.name, t.series());
+            if (tid > 0) {
+                t.tmdb = String.valueOf(tid);
+                in.putExtra("tmdb", t.tmdb);
+            }
+        }
+        if (!t.id.startsWith("tt") && !t.tmdb.isEmpty()) {
+            try {
+                String im = HannuTmdb.fetchImdbId(Integer.parseInt(t.tmdb), t.series());
+                if (im != null && im.startsWith("tt")) {
+                    t.id = im;
+                    in.putExtra("imdb", im);
+                }
+            } catch (Exception ignored) { }
+        }
 
         int season = in.getIntExtra("season", 0);
         int ep = in.getIntExtra("episode", 0);
@@ -395,62 +490,70 @@ final class StreamPreloader {
                 link = Sites.link(site.url, "anime", v);
             }
             if (link == null) link = Sites.link(site.url, "episode", v);
-            if (link != null) return link;
+            if (link != null) {
+                out.url = link;
+                return out;
+            }
+            // No direct episode URL pattern on this site -> open show page (or search) and press episode inside page!
+            out.epSeason = season;
+            out.epNumber = ep;
+            out.needPressEpisode = true;
         }
 
         String dl = Sites.deeplink(site.url, t);
-        return dl != null ? dl : site.url;
-    }
-
-    private static boolean isBloatResource(String url) {
-        if (url == null) return false;
-        String low = url.toLowerCase(Locale.ROOT);
-        int q = low.indexOf('?');
-        String path = q > 0 ? low.substring(0, q) : low;
-        if (path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg")
-            || path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".svg")
-            || path.endsWith(".ico") || path.endsWith(".woff") || path.endsWith(".woff2")
-            || path.endsWith(".ttf") || path.endsWith(".otf") || path.endsWith(".css")) {
-            return true;
+        if (dl != null) {
+            out.url = dl;
+        } else {
+            out.url = site.url;
+            out.needsSearch = !t.name.isEmpty();
         }
-        return false;
+        return out;
     }
 
-    private static void loadInHeadless(final int gen, final TargetServer site, final String url, final boolean isSearch) {
+    private static void loadInHeadless(final int gen, final TargetServer site, final ResolvedTarget rt) {
         if (gen != sessionGen || App.app == null) return;
         try {
-            // Ensure WARP routes movie servers cleanly (while Adsterra hosts stay bypassed!)
-            if (Warp.state == Warp.State.ON) {
-                boolean bypass = Warp.bypassed(WebActivity.siteOf(String.valueOf(Uri.parse(site.url).getHost())));
-                if (Warp.direct != bypass) Warp.route(!bypass);
-            }
-
             final Sniffer localSniffer = sniffer = new Sniffer(
                 () -> {
                     if (gen != sessionGen || headless == null) return;
                     headless.evaluateJavascript("postMessage({fp:'servers',gen:1},'*')", null);
                 },
-                () -> onStreamCaptured(gen)
+                () -> {
+                    if (gen != sessionGen || holdForEpisode) return;
+                    onStreamCaptured(gen);
+                }
             );
 
-            pendingQuery = isSearch ? Home.cleanDisplayTitle(baseIntent.getStringExtra("name")) : null;
+            String titleName = baseIntent != null ? Home.cleanDisplayTitle(baseIntent.getStringExtra("name")) : "";
+            if (titleName.isEmpty() && baseIntent != null) titleName = Home.cleanDisplayTitle(baseIntent.getStringExtra("title"));
+            pendingQuery = rt.needsSearch ? titleName : null;
             pendingPick = pendingQuery;
             searchTries = 0;
+            pendingEpAfterLoad = rt.needPressEpisode ? new int[]{rt.epSeason, rt.epNumber} : null;
+            holdForEpisode = rt.needPressEpisode;
 
-            WebView wv = headless = new WebView(App.app);
+            // Create WebView with MutableContextWrapper and MOUNT into active full-screen host!
+            Context baseCtx = (activeHost != null && activeHost.getContext() != null) ? activeHost.getContext() : App.app;
+            headlessCtx = new MutableContextWrapper(baseCtx);
+            WebView wv = headless = new WebView(headlessCtx);
+
+            // 100% IDENTICAL WebSettings to WebActivity ("bahar se") — NEVER block CSS or images!
             WebSettings s = wv.getSettings();
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
             s.setDatabaseEnabled(true);
             s.setMediaPlaybackRequiresUserGesture(false);
-            s.setSupportMultipleWindows(false);
-            // TURBO SPEED: Never download images in the headless extractor!
-            s.setLoadsImagesAutomatically(false);
-            s.setBlockNetworkImage(true);
+            s.setSupportMultipleWindows(true);
+            s.setLoadsImagesAutomatically(true);
+            s.setBlockNetworkImage(false);
+            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(true);
             s.setCacheMode(WebSettings.LOAD_DEFAULT);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             s.setUserAgentString(AdWebHelper.cleanChromeUa(s.getUserAgentString()));
-            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.setAcceptThirdPartyCookies(wv, true);
 
             if (frameHook == null) {
                 try { frameHook = "window.__apLate=" + Sites.lateHosts() + ";" + Sites.readAll(App.app.getAssets().open("frame.js")); }
@@ -461,32 +564,53 @@ final class StreamPreloader {
             }
 
             wv.addJavascriptInterface(new HeadlessBridge(gen, localSniffer), "AnantPlay");
-            wv.setWebChromeClient(new WebChromeClient());
+
+            // Absorb pop-unders identically to WebActivity so they never steal clicks or block players!
+            wv.setWebChromeClient(new WebChromeClient() {
+                @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                    WebView dummy = new WebView(App.app);
+                    dummy.setWebViewClient(new WebViewClient() {
+                        @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                            main.post(() -> { try { dummy.destroy(); } catch (Throwable ignored) { } });
+                            return true;
+                        }
+                    });
+                    ((WebView.WebViewTransport) resultMsg.obj).setWebView(dummy);
+                    resultMsg.sendToTarget();
+                    main.postDelayed(() -> { try { dummy.destroy(); } catch (Throwable ignored) { } }, 1500);
+                    return true;
+                }
+            });
+
             wv.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                     String u = r.getUrl().toString();
                     if (!r.isForMainFrame()) return false;
                     if (!u.startsWith("http://") && !u.startsWith("https://")) return true;
-                    return !(r.isRedirect() || WebActivity.sameSite(u, site.url));
+                    return !(r.isRedirect() || WebActivity.sameSite(u, v.getUrl()) || WebActivity.sameSite(u, site.url));
                 }
 
                 @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                     if (gen != sessionGen) return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                     String u = r.getUrl().toString();
                     localSniffer.request(u, r.getRequestHeaders());
-                    if (!r.isForMainFrame()) {
-                        String host = r.getUrl().getHost();
-                        if (isBloatResource(u)) {
-                            return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
-                        }
-                        if (host != null && AdBlock.enabled() && AdBlock.blocked(host) && !WebActivity.sameSite("https://" + host, site.url)) {
-                            return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
-                        }
+                    // ONLY block known 3rd-party AdBlock hosts — NEVER block CSS, images, or disguised HLS chunks!
+                    String host = r.getUrl().getHost();
+                    if (host == null || r.isForMainFrame() || !AdBlock.enabled() || !AdBlock.blocked(host) || WebActivity.sameSite("https://" + host, site.url)) {
+                        return null;
                     }
-                    return null;
+                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                }
+
+                @Override public void onPageStarted(WebView v, String u, Bitmap fav) {
+                    if (gen != sessionGen || v != headless) return;
+                    if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        v.evaluateJavascript(frameHook, null);
+                    }
                 }
 
                 @Override public void doUpdateVisitedHistory(WebView v, String u, boolean reload) {
+                    if (gen != sessionGen) return;
                     curPageUrl = u;
                     localSniffer.page(u);
                 }
@@ -495,21 +619,36 @@ final class StreamPreloader {
                     if (gen != sessionGen || v != headless) return;
                     curPageUrl = u;
                     curPageTitle = String.valueOf(v.getTitle());
+
+                    // Cloudflare WARP block check (100% identical to WebActivity.cloudflareCheck!)
+                    String key = WebActivity.siteOf(String.valueOf(Uri.parse(site.url).getHost()));
+                    if (curPageTitle.startsWith("Attention Required") && !Warp.bypassed(key) && Warp.state == Warp.State.ON) {
+                        Log.i(TAG, "Server " + curServerNum + " Cloudflare WARP block -> retrying DIRECT!");
+                        Warp.setBypassed(key, true);
+                        Warp.route(false, () -> { if (gen == sessionGen && v == headless) v.reload(); });
+                        return;
+                    }
                     String lowT = curPageTitle.toLowerCase(Locale.ROOT);
-                    if (lowT.startsWith("attention required") || lowT.startsWith("just a moment")
-                        || lowT.contains("404 not found") || lowT.contains("403 forbidden") || lowT.contains("access denied")) {
-                        Log.w(TAG, "Server " + curServerNum + " blocked/404 (" + curPageTitle + ") -> instant auto-switch!");
+                    if (lowT.contains("404 not found") || lowT.contains("403 forbidden") || lowT.contains("access denied")) {
+                        Log.w(TAG, "Server " + curServerNum + " returned " + curPageTitle + " -> switching!");
                         tryNextServer(gen);
                         return;
                     }
+
                     if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         v.evaluateJavascript(frameHook, null);
                     }
+                    emitStatus("Loading stream on Server " + curServerNum + "...", false);
+
                     String q = pendingQuery;
-                    if (q != null && searchTries++ < 3) {
+                    if (q != null && searchTries++ < 4) {
                         runAutoSearch(v, q, false);
-                    } else if (pendingPick != null && searchTries++ < 6) {
+                    } else if (pendingPick != null && searchTries++ < 8) {
                         runAutoSearch(v, pendingPick, true);
+                    } else if (pendingEpAfterLoad != null) {
+                        int[] ep = pendingEpAfterLoad;
+                        pendingEpAfterLoad = null;
+                        main.postDelayed(() -> pressEpisode(gen, v, ep[0], ep[1]), 2200);
                     } else {
                         kickPlay(gen, v);
                     }
@@ -518,7 +657,7 @@ final class StreamPreloader {
                 @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                     if (gen != sessionGen || !r.isForMainFrame()) return;
                     if (String.valueOf(e.getDescription()).contains("ERR_ABORTED")) return;
-                    Log.w(TAG, "Server " + curServerNum + " failed load -> auto-failover");
+                    Log.w(TAG, "Server " + curServerNum + " network error (" + e.getDescription() + ") -> next");
                     tryNextServer(gen);
                 }
 
@@ -527,20 +666,46 @@ final class StreamPreloader {
                 }
             });
 
-            wv.loadUrl(url);
+            // Mount into real full-screen window host BEFORE loading!
+            mountWebViewToActiveHost(wv);
 
-            // Auto-failover timeout: if this server doesn't deliver a stream quickly, switch to next server automatically!
-            long waitMs = isSearch ? SEARCH_SERVER_TIMEOUT_MS : SERVER_TIMEOUT_MS;
-            serverTimeoutTask = () -> {
-                if (gen != sessionGen || !running || readyResult != null) return;
-                Log.w(TAG, "Server " + curServerNum + " timed out (" + waitMs + "ms) -> auto-switching");
-                tryNextServer(gen);
-            };
-            main.postDelayed(serverTimeoutTask, waitMs);
+            // CRITICAL FIX: Wait for WARP to settle AND apply route BEFORE calling wv.loadUrl() (100% identical to WebActivity!)
+            final String siteKey = WebActivity.siteOf(String.valueOf(Uri.parse(site.url).getHost()));
+            Warp.whenSettled(() -> {
+                if (gen != sessionGen || wv != headless) return;
+                boolean useWarp = !Warp.bypassed(siteKey);
+                Warp.route(useWarp, () -> {
+                    if (gen != sessionGen || wv != headless) return;
+                    wv.loadUrl(rt.url);
+
+                    long waitMs = autoFailover
+                        ? (rt.needsSearch ? AUTO_SEARCH_TIMEOUT_MS : AUTO_SERVER_TIMEOUT_MS)
+                        : (rt.needsSearch ? MANUAL_SEARCH_TIMEOUT_MS : MANUAL_SERVER_TIMEOUT_MS);
+                    cancelServerTimeout();
+                    serverTimeoutTask = () -> {
+                        if (gen != sessionGen || !running || readyResult != null) return;
+                        Log.w(TAG, "Server " + curServerNum + " timed out (" + waitMs + "ms)");
+                        tryNextServer(gen);
+                    };
+                    main.postDelayed(serverTimeoutTask, waitMs);
+                });
+            });
         } catch (Throwable t) {
-            Log.e(TAG, "Headless error", t);
+            Log.e(TAG, "loadInHeadless error", t);
             tryNextServer(gen);
         }
+    }
+
+    private static void pressEpisode(final int gen, final WebView v, int season, int ep) {
+        if (gen != sessionGen || v != headless) return;
+        episodeFound = false;
+        v.evaluateJavascript("postMessage({fp:'episode',s:" + season + ",e:" + ep + "},'*')", null);
+        main.postDelayed(() -> {
+            if (gen != sessionGen || v != headless || episodeFound) return;
+            holdForEpisode = false;
+            if (sniffer != null && sniffer.has()) onStreamCaptured(gen);
+            else kickPlay(gen, v);
+        }, 7000);
     }
 
     private static void runAutoSearch(WebView v, String q, boolean pickOnly) {
@@ -552,6 +717,7 @@ final class StreamPreloader {
         } catch (Throwable ignored) { }
     }
 
+    /** Exact same multi-step JS + genuine trusted MotionEvent tap playback trigger as WebActivity.scheduleAutoKickPlay()! */
     private static void kickPlay(final int gen, final WebView v) {
         final String js =
             "(function(){try{"
@@ -559,13 +725,43 @@ final class StreamPreloader {
             + "var vids=document.querySelectorAll('video');"
             + "for(var i=0;i<vids.length;i++){try{vids[i].muted=true;vids[i].play().catch(function(){});}catch(e){}}"
             + "var btns=document.querySelectorAll('button,[role=button],.play,.vjs-big-play-button,.plyr__control--overlaid,[class*=play-btn],[aria-label*=Play],[aria-label*=play]');"
-            + "for(var j=0;j<btns.length;j++){try{btns[j].click();break;}catch(e){}}"
+            + "for(var j=0;j<btns.length;j++){"
+            + "  var r=btns[j].getBoundingClientRect();"
+            + "  if(r.width>=24&&r.height>=24&&r.top>=0&&r.top<window.innerHeight){try{btns[j].click();}catch(e){} break;}"
+            + "}"
             + "}catch(e){}})()";
-        for (long d : new long[]{350, 1000, 2100, 3400}) {
+
+        for (long d : new long[]{500, 1400, 3000, 5500, 8500, 12000}) {
             main.postDelayed(() -> {
-                if (gen != sessionGen || v != headless || readyResult != null) return;
-                try { v.evaluateJavascript(js, null); } catch (Throwable ignored) { }
+                if (gen != sessionGen || v != headless || readyResult != null || (sniffer != null && sniffer.has())) return;
+                try {
+                    if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        v.evaluateJavascript(frameHook, null);
+                    }
+                    v.evaluateJavascript(js, null);
+                } catch (Throwable ignored) { }
             }, d);
+        }
+
+        // Genuine trusted tap on the full-screen mounted WebView (triggers user-gesture-locked embed players!)
+        for (long tapAt : new long[]{2200, 5000, 9000}) {
+            main.postDelayed(() -> {
+                if (gen != sessionGen || v != headless || readyResult != null || (sniffer != null && sniffer.has())) return;
+                int w = v.getWidth(), h = v.getHeight();
+                if (w < 100 || h < 100) return;
+                long now = SystemClock.uptimeMillis();
+                float cx = w * 0.5f, cy = h * 0.42f;
+                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0);
+                MotionEvent up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0);
+                try {
+                    v.dispatchTouchEvent(down);
+                    v.dispatchTouchEvent(up);
+                } catch (Throwable ignored) { }
+                finally {
+                    down.recycle();
+                    up.recycle();
+                }
+            }, tapAt);
         }
     }
 
@@ -594,9 +790,7 @@ final class StreamPreloader {
             pServers, pQualities, pAudios
         );
 
-        // Keep default launch always starting from Server 1 on every new movie (no sticky old server override)
-
-        // Destroy headless WebView immediately to free 100% CPU/RAM
+        // Destroy hidden WebView immediately to free 100% CPU/RAM
         destroyHeadless();
 
         // If PlayerActivity is ALREADY waiting on screen, hand over immediately (zero delay)!
@@ -612,15 +806,14 @@ final class StreamPreloader {
         // Otherwise we are STILL inside the 15-second Ad -> Pre-Buffer ExoPlayer muted for 1 second then PAUSE!
         readyResult = res;
         running = false;
-        emitStatus("Movie Buffering (Server " + curServerNum + ")...", false);
+        emitStatus("Buffering Server " + curServerNum + "...", false);
         prewarmExoPlayer(gen, res);
     }
 
-    /** Pre-buffers ExoPlayer silently during the 15-second Ad: plays ~1 second muted to fill buffer, then pauses ready for instant play! */
+    /** Pre-buffers ExoPlayer silently during the 15s Ad: plays ~1 second muted to warm buffer, then pauses ready for 0.1s instant start! */
     private static void prewarmExoPlayer(final int gen, final HotResult res) {
         if (gen != sessionGen || App.app == null) return;
         try {
-            // Route stream requests through WARP when needed
             ProxySelector.setDefault(new ProxySelector() {
                 @Override public List<Proxy> select(URI uri) {
                     return Collections.singletonList(Warp.proxyFor(uri.getHost()));
@@ -688,7 +881,6 @@ final class StreamPreloader {
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .setPreferredAudioLanguages(PlayerActivity.audioLanguages())
                 .setMaxVideoSize(Integer.MAX_VALUE, PlayerActivity.maxHeight(App.app)).build());
-            // Muted & no audio focus during background 1s pre-buffer so Ad plays cleanly!
             exo.setVolume(0f);
 
             long savedPos = History.position(res.siteName, res.pageTitle, res.pageUrl);
@@ -713,7 +905,6 @@ final class StreamPreloader {
                         cancelExoStallTimeout();
                         res.playerReady = true;
                         emitStatus("Movie Ready! (Server " + res.serverNumber + ")", true);
-                        // Let it play silently for ~900ms to decode first keyframes & fill buffer, then PAUSE at startPos!
                         warmPauseTask = () -> {
                             if (gen != sessionGen || readyResult != res || res.hotPlayer == null) return;
                             try {
@@ -726,7 +917,8 @@ final class StreamPreloader {
                 }
                 @Override public void onPlayerError(PlaybackException e) {
                     if (gen != sessionGen || readyResult != res) return;
-                    Log.w(TAG, "Prewarmed stream failed on Server " + res.serverNumber + " -> trying next server!");
+                    Log.w(TAG, "Prewarmed stream error on Server " + res.serverNumber + " -> trying next server!");
+                    cancelExoStallTimeout();
                     releaseHotPlayer(res);
                     readyResult = null;
                     running = true;
@@ -739,17 +931,16 @@ final class StreamPreloader {
             exo.prepare();
             exo.play();
 
-            // If captured stream stalls in buffering > 5.0s without decoding frames -> kill & auto-switch to next server!
             cancelExoStallTimeout();
             exoStallTimeoutTask = () -> {
                 if (gen != sessionGen || readyResult != res || res.playerReady) return;
-                Log.w(TAG, "Server " + res.serverNumber + " stream stalled in buffering -> auto-switching to next server!");
+                Log.w(TAG, "Server " + res.serverNumber + " stream stalled > " + EXO_STALL_TIMEOUT_MS + "ms -> switching!");
                 releaseHotPlayer(res);
                 readyResult = null;
                 running = true;
                 tryNextServer(gen);
             };
-            main.postDelayed(exoStallTimeoutTask, 5000L);
+            main.postDelayed(exoStallTimeoutTask, EXO_STALL_TIMEOUT_MS);
         } catch (Throwable t) {
             Log.w(TAG, "prewarmExoPlayer skipped: " + t.getMessage());
             emitStatus("Movie Ready! (Server " + res.serverNumber + ")", true);
@@ -760,6 +951,7 @@ final class StreamPreloader {
         if (gen != sessionGen) return;
         destroyHeadless();
         cancelServerTimeout();
+        cancelExoStallTimeout();
         running = false;
         failedAll = true;
         emitStatus("Server busy — pick another server", false);
@@ -793,8 +985,13 @@ final class StreamPreloader {
             wv.removeJavascriptInterface("AnantPlay");
             wv.setWebChromeClient(null);
             wv.setWebViewClient(new WebViewClient());
+            if (wv.getParent() instanceof ViewGroup) {
+                ((ViewGroup) wv.getParent()).removeView(wv);
+            }
+            wv.removeAllViews();
             wv.destroy();
         } catch (Throwable ignored) { }
+        headlessCtx = null;
     }
 
     private static void releaseHotPlayer(HotResult r) {
@@ -810,6 +1007,7 @@ final class StreamPreloader {
     private static void cancelAllInternal(boolean releaseReady) {
         sessionGen++;
         cancelServerTimeout();
+        cancelExoStallTimeout();
         if (warmPauseTask != null) { main.removeCallbacks(warmPauseTask); warmPauseTask = null; }
         destroyHeadless();
         if (releaseReady && readyResult != null) {
@@ -857,11 +1055,28 @@ final class StreamPreloader {
         @JavascriptInterface public void searched() { pendingQuery = null; }
         @JavascriptInterface public void picked() {
             pendingPick = null;
-            main.post(() -> { if (gen == sessionGen && headless != null) kickPlay(gen, headless); });
+            main.post(() -> {
+                if (gen != sessionGen || headless == null) return;
+                if (pendingEpAfterLoad != null) {
+                    int[] ep = pendingEpAfterLoad;
+                    pendingEpAfterLoad = null;
+                    main.postDelayed(() -> pressEpisode(gen, headless, ep[0], ep[1]), 3000);
+                } else {
+                    kickPlay(gen, headless);
+                }
+            });
+        }
+        @JavascriptInterface public void episodeFound() {
+            episodeFound = true;
+            main.post(() -> {
+                if (gen != sessionGen || !holdForEpisode) return;
+                holdForEpisode = false;
+                if (sniffer != null) sniffer.switching();
+                if (headless != null) kickPlay(gen, headless);
+            });
         }
         @JavascriptInterface public void poster(String src) { if (src != null && src.startsWith("http")) curPoster = src; }
         @JavascriptInterface public void scanDone() { }
-        @JavascriptInterface public void episodeFound() { }
         @JavascriptInterface public void openNative() { }
         @JavascriptInterface public void videoPlaying() { }
         @JavascriptInterface public boolean cleanVideo() { return true; }

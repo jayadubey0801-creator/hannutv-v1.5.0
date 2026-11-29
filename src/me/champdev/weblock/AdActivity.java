@@ -51,8 +51,8 @@ public class AdActivity extends Activity {
 
     // <-- Paste your Active Smartlink_1 and Smartlink_2 URLs here (from Adsterra COPY LINK) -->
     static final String[] SMARTLINKS = {
-        "PASTE_YOUR_SMARTLINK_1_URL_HERE",
-        "PASTE_YOUR_SMARTLINK_2_URL_HERE"
+        "https://asiafilm.org/4/cd38115c48f65acb2f111de1cdc402e5",
+        "https://asiafilm.org/4/4d454525b12b624de4c11ab30df727f9"
     };
 
     private static int nextLinkIdx = 0;
@@ -213,7 +213,7 @@ public class AdActivity extends Activity {
 
     // ---- Instance state ----
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private FrameLayout root;
+    private FrameLayout root, preloaderHost;
     private WebView adWeb;
     private LinearLayout loadingOverlay, sponsorBox, failBtns;
     private View loadSpinner;
@@ -273,11 +273,13 @@ public class AdActivity extends Activity {
                     preloadBadge.setTextColor(ready ? Home.GREEN : Home.TEXT);
                     preloadBadge.setBackground(Home.rounded(ready ? 0xDD113322 : 0xDD1A1721, Home.dp(this, 18)));
                 });
+                StreamPreloader.attachHost(preloaderHost);
                 ui.postDelayed(() -> {
                     if (!isFinishing() && !navigated && !adblockDetected) {
+                        StreamPreloader.attachHost(preloaderHost);
                         StreamPreloader.startForWebIntent(this, nextCheck);
                     }
-                }, 250L);
+                }, 450L);
             }
         } catch (Throwable t) {
             Log.e(TAG, "AdActivity onCreate error", t);
@@ -395,6 +397,10 @@ public class AdActivity extends Activity {
             adWeb.setFocusable(false);
             adWeb.setFocusableInTouchMode(false);
         }
+        // Full-screen background host at index 0 (behind opaque adWeb & loadingOverlay) for 100% live preloading!
+        preloaderHost = StreamPreloader.createHostContainer(this);
+        root.addView(preloaderHost, new FrameLayout.LayoutParams(-1, -1));
+
         attachAdWebClient(adWeb);
         root.addView(adWeb, new FrameLayout.LayoutParams(-1, -1));
 
@@ -925,6 +931,7 @@ public class AdActivity extends Activity {
 
     @Override protected void onDestroy() {
         StreamPreloader.setStatusListener(null);
+        StreamPreloader.detachHost(preloaderHost);
         if (!navigated && preloadingStarted) StreamPreloader.cancelAll();
         ui.removeCallbacksAndMessages(null);
         if (adWeb != null) {

@@ -94,7 +94,7 @@ public class PlayerActivity extends Activity {
     final List<LinearLayout> chips = new ArrayList<>();
     LinearLayout chipCast, chipRotate, chipEpisodes, chipPrev, chipNext, chipDub, chipServers, chipQuality, chipAudio, chipSubs, chipDownload, chipMore;
     // Flutter-style Mobile Portrait YouTube Layout (below 235dp video box; automatically hidden in Landscape, TV & PiP)
-    FrameLayout masterRoot;
+    FrameLayout masterRoot, preloaderHost;
     AmbientGlowView ambientBgView;
     LinearLayout outerRoot;
     FrameLayout videoRoot;
@@ -803,6 +803,10 @@ public class PlayerActivity extends Activity {
 
         masterRoot = new FrameLayout(this);
         masterRoot.setBackgroundColor(Home.BG);
+        // Full-screen background host at index 0 (behind opaque AmbientGlowView / outerRoot) so ALL 30 servers run identically to outside!
+        preloaderHost = StreamPreloader.createHostContainer(this);
+        masterRoot.addView(preloaderHost, new FrameLayout.LayoutParams(-1, -1));
+        StreamPreloader.attachHost(preloaderHost);
         if (!App.tv) {
             ambientBgView = new AmbientGlowView(this);
             masterRoot.addView(ambientBgView, new FrameLayout.LayoutParams(-1, -1));
@@ -2760,6 +2764,7 @@ public class PlayerActivity extends Activity {
 
     /** Connects to StreamPreloader (which already started pre-buffering during the 15s Ad!). */
     void attachToStreamPreloader() {
+        StreamPreloader.attachHost(preloaderHost);
         StreamPreloader.HotResult ready = StreamPreloader.claimReadyResult();
         if (ready != null) {
             adoptHotResult(ready);
@@ -3639,21 +3644,11 @@ public class PlayerActivity extends Activity {
         pServersHolder.addView(card, clp);
     }
 
-    /** Returns the exact 30 HANNUTV servers (Server 1..30) matching TitleActivity.options(). */
+    /** Direct 1-to-1 link to TitleActivity.serverOptions() so Server 1..30 inside Player ALWAYS match outside! */
     List<Sites.Site> siteServerOptions() {
         boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime);
         boolean isSeries = (tmdbDetails != null && tmdbDetails.isSeries) || (detailInfo != null && detailInfo.series()) || getIntent().getBooleanExtra("series", false);
-        List<Sites.Site> row = Sites.load().get(isAnime ? Cats.ANIME : isSeries ? Cats.TV : Cats.MOVIES);
-        if (isAnime && (row == null || row.isEmpty())) row = Sites.load().get(Cats.TV);
-        if (row != null) {
-            String kind = isAnime ? "anime" : isSeries ? "tv" : "movie";
-            row = new ArrayList<>(row);
-            row.sort(java.util.Comparator.comparing(s -> !Sites.hasLink(s.url, kind)));
-        }
-        List<Sites.Site> out = new ArrayList<>();
-        out.addAll(Sites.favorites());
-        if (row != null) for (Sites.Site s : row) if (!Sites.has(out, s.url) && out.size() < 30) out.add(s);
-        return Home.swapFirstTwo(out);
+        return TitleActivity.serverOptions(isSeries, isAnime);
     }
 
     /** Renders ALL 30 HANNUTV Servers (Server 1 .. Server 30) directly inside Player UI so user can switch in 1 tap! */
@@ -3815,12 +3810,18 @@ public class PlayerActivity extends Activity {
         int[] pe = pageEpisode();
         if (pe != null) { meta.putExtra("season", pe[0]); meta.putExtra("episode", pe[1]); }
 
+        meta.removeExtra("url");
         // Highlight active server immediately & switch right inside THIS SAME PlayerActivity!
         getIntent().putExtra("site", s.name);
         getIntent().putExtra("siteUrl", s.url);
         renderPortraitSiteServers();
         showPreloadWaitOverlay("Switching to Server " + serverNum + "...");
 
+        StreamPreloader.attachHost(preloaderHost);
+        StreamPreloader.setStatusListener((msg, isReady) -> {
+            if (isFinishing() || !waitingPreloadMode) return;
+            if (preloadWaitText != null) preloadWaitText.setText("⚡  " + msg);
+        });
         StreamPreloader.switchServerDirect(this, meta, s, serverNum, false, new StreamPreloader.ReadyCallback() {
             @Override public void onStreamReady(StreamPreloader.HotResult result) {
                 if (isFinishing()) return;
@@ -4181,6 +4182,7 @@ public class PlayerActivity extends Activity {
         if (getIntent().hasExtra("mime")) Iptv.saveHealth();
         StreamPreloader.setStatusListener(null);
         StreamPreloader.attachReadyCallback(null);
+        StreamPreloader.detachHost(preloaderHost);
         StreamPreloader.cancelAll();
         App.main.removeCallbacks(tick);
         App.main.removeCallbacks(debugTick);

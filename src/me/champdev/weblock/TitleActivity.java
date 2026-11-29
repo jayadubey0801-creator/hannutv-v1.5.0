@@ -400,18 +400,17 @@ public class TitleActivity extends Home {
      * The sites for this kind of title: your favorites first (all of them, anime too: you added them), then the sources' sites.
      * Anime gets only dedicated anime sites from the sources, and the TV ones only if there are none.
      */
-    List<Sites.Site> options() {
-        List<Sites.Site> row = Sites.load().get(t.anime ? Cats.ANIME : t.series() ? Cats.TV : Cats.MOVIES);
-        if (t.anime && row != null) {
-            // anime sites only (their list's own anime section), not the general ones that also carry anime
+    /** Single unified source of truth for Server 1..30 across TitleActivity (outside), PlayerActivity (inside), and StreamPreloader! */
+    static List<Sites.Site> serverOptions(boolean isSeries, boolean isAnime) {
+        List<Sites.Site> row = Sites.load().get(isAnime ? Cats.ANIME : isSeries ? Cats.TV : Cats.MOVIES);
+        if (isAnime && row != null) {
             List<Sites.Site> only = new ArrayList<>();
             for (Sites.Site s : row) if (s.group.toLowerCase(java.util.Locale.ROOT).contains("anime")) only.add(s);
             if (!only.isEmpty()) row = only;
         }
-        if (t.anime && (row == null || row.isEmpty())) row = Sites.load().get(Cats.TV);
+        if (isAnime && (row == null || row.isEmpty())) row = Sites.load().get(Cats.TV);
         if (row != null) {
-            // the sites that open the title (or episode) directly come first, the list's order kept within each half
-            String kind = t.anime ? "anime" : t.series() ? "tv" : "movie";
+            String kind = isAnime ? "anime" : isSeries ? "tv" : "movie";
             row = new ArrayList<>(row);
             row.sort(java.util.Comparator.comparing(s -> !Sites.hasLink(s.url, kind)));
         }
@@ -419,6 +418,10 @@ public class TitleActivity extends Home {
         out.addAll(Sites.favorites());
         if (row != null) for (Sites.Site s : row) if (!Sites.has(out, s.url) && out.size() < 30) out.add(s);
         return swapFirstTwo(out);
+    }
+
+    List<Sites.Site> options() {
+        return serverOptions(t.series(), t.anime);
     }
 
     /** ALWAYS starts from Server 1 by default on every movie/series; auto-switches during the 15s Ad if needed. */
