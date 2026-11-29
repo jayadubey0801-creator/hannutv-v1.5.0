@@ -2740,6 +2740,7 @@ public class PlayerActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         offScreen = false;
+        StreamPreloader.onHostResume();
         if (debugOn && player != null) debugTick.run();
     }
 
@@ -3866,28 +3867,32 @@ public class PlayerActivity extends Activity {
         }
 
         Intent meta = new Intent(getIntent());
+        meta.removeExtra("url");
+        meta.removeExtra("pageUrl");
         meta.putExtra("site", s.name);
         meta.putExtra("siteUrl", s.url);
         if (detailInfo != null) {
-            if (detailInfo.id != null && !detailInfo.id.isEmpty()) meta.putExtra("imdb", detailInfo.id);
+            if (detailInfo.id != null && !detailInfo.id.isEmpty() && !"null".equals(detailInfo.id)) meta.putExtra("imdb", detailInfo.id);
             if (detailInfo.name != null && !detailInfo.name.isEmpty()) meta.putExtra("name", detailInfo.name);
-            if (detailInfo.year != null && !detailInfo.year.isEmpty()) meta.putExtra("year", detailInfo.year);
-            if (detailInfo.tmdb != null && !detailInfo.tmdb.isEmpty()) meta.putExtra("tmdb", detailInfo.tmdb);
-            if (detailInfo.poster != null && !detailInfo.poster.isEmpty()) meta.putExtra("poster", detailInfo.poster);
+            if (detailInfo.year != null && !detailInfo.year.isEmpty() && !"null".equals(detailInfo.year)) meta.putExtra("year", detailInfo.year);
+            if (detailInfo.tmdb != null && !detailInfo.tmdb.isEmpty() && !"null".equals(detailInfo.tmdb)) meta.putExtra("tmdb", detailInfo.tmdb);
+            if (detailInfo.poster != null && !detailInfo.poster.isEmpty() && !"null".equals(detailInfo.poster)) meta.putExtra("poster", detailInfo.poster);
             meta.putExtra("series", detailInfo.series());
             meta.putExtra("anime", detailInfo.anime);
-        } else if (tmdbDetails != null) {
-            if (!tmdbDetails.imdbId.isEmpty()) meta.putExtra("imdb", tmdbDetails.imdbId);
+        }
+        if (tmdbDetails != null) {
+            if (tmdbDetails.imdbId != null && tmdbDetails.imdbId.startsWith("tt")) meta.putExtra("imdb", tmdbDetails.imdbId);
             if (tmdbDetails.tmdbId > 0) meta.putExtra("tmdb", String.valueOf(tmdbDetails.tmdbId));
-            meta.putExtra("series", tmdbDetails.isSeries);
+            if (!tmdbDetails.title.isEmpty() && (meta.getStringExtra("name") == null || meta.getStringExtra("name").isEmpty())) meta.putExtra("name", tmdbDetails.title);
+            if (tmdbDetails.isSeries) meta.putExtra("series", true);
         }
         int[] pe = pageEpisode();
         if (pe != null) { meta.putExtra("season", pe[0]); meta.putExtra("episode", pe[1]); }
 
-        meta.removeExtra("url");
-        // Highlight active server immediately & switch right inside THIS SAME PlayerActivity!
+        // Highlight active server & clear previous server's stale Quick Source Streams immediately!
         getIntent().putExtra("site", s.name);
         getIntent().putExtra("siteUrl", s.url);
+        if (pServersHolder != null) pServersHolder.removeAllViews();
         renderPortraitSiteServers();
         showPreloadWaitOverlay("Switching to Server " + serverNum + "...");
 

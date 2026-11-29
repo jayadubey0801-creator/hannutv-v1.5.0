@@ -6,16 +6,22 @@ import android.content.MutableContextWrapper;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.net.http.SslError;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.ContextThemeWrapper;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -61,23 +67,24 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Unified Full-Parity Server & Sub-Server Engine for HANNUTV:
- * - Pulls 100% of its Server 1..30 list, deeplinks, domain-move matching (Sites.same), and @late hooks
- *   directly from the updated Sites.java + Sources.java!
- * - Mounts its WebView inside a real MATCH_PARENT x MATCH_PARENT background layer in AdActivity &
- *   PlayerActivity (behind opaque UI) so Chromium runs with 100% WebActivity parity.
- * - Keeps the live page WebView paused (just like WebActivity does!) after capturing a stream, so BOTH
- *   All 30 Site Servers (Server 1..30) AND in-page Quick Source Streams / Page Quality / Sub-Dub work
- *   100% in-place inside PlayerActivity without ever opening a duplicate player!
+ * Unified 100% AnantPlay WebActivity-Parity Server & Sub-Server Engine for HANNUTV:
+ * - Pulls Server 1..30, deeplinks, domain-move matching (Sites.same), and @late hooks directly from Sites.java + Sources.java.
+ * - Uses PURE AnantPlay frame.js playback triggering (postMessage({fp:'play'},'*') + safe <video>.play() + exact-rect
+ *   player-only iframe tap fallback) — NEVER clicks navbar <button> elements!
+ * - Full WebActivity WebChromeClient parity (grants EME/DRM permissions, allows same-site window.open, handles JS dialogs).
+ * - Full WebActivity WebViewClient parity (allows about:/data:/blob:/javascript: schemes, Cloudflare "Attention Required"
+ *   auto-bypass, Cloudflare "Just a moment" wait-extension, and automatic WARP-flip retry on Indian ISP errors).
+ * - Keeps the live page WebView paused cleanly after stream capture so Quick Source Streams, Page Quality, & Sub/Dub
+ *   all switch seamlessly inside PlayerActivity with ZERO duplicate players!
  */
 final class StreamPreloader {
     private static final String TAG = "StreamPreloader";
-    private static final long AUTO_SERVER_TIMEOUT_MS = 8500L;
-    private static final long AUTO_SEARCH_TIMEOUT_MS = 11500L;
-    private static final long MANUAL_SERVER_TIMEOUT_MS = 18000L;
-    private static final long MANUAL_SEARCH_TIMEOUT_MS = 22000L;
-    private static final long PAGE_CLICK_TIMEOUT_MS = 14000L;
-    private static final long EXO_STALL_TIMEOUT_MS = 7500L;
+    private static final long AUTO_SERVER_TIMEOUT_MS = 9500L;
+    private static final long AUTO_SEARCH_TIMEOUT_MS = 12500L;
+    private static final long MANUAL_SERVER_TIMEOUT_MS = 22000L;
+    private static final long MANUAL_SEARCH_TIMEOUT_MS = 26000L;
+    private static final long PAGE_CLICK_TIMEOUT_MS = 16000L;
+    private static final long EXO_STALL_TIMEOUT_MS = 8000L;
     private static final int MAX_AUTO_SERVERS = 10;
 
     interface StatusListener {
@@ -132,6 +139,7 @@ final class StreamPreloader {
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static int sessionGen = 0;
+    private static int kickGen = 0;
 
     private static Intent baseIntent;
     private static final class TargetServer {
@@ -155,6 +163,9 @@ final class StreamPreloader {
     private static TargetServer curSite;
     private static int curServerNum;
     private static String curPageUrl = "", curPageTitle = "", curPoster = "";
+    private static String audioTriedAt = "", audioNoop = "";
+    private static boolean retriedWarpFlip = false;
+    private static boolean curUsingWarp = true;
     private static final Map<String, String[]> pServers = new LinkedHashMap<>(), pQualities = new LinkedHashMap<>(), pAudios = new LinkedHashMap<>();
     private static int scanGen = 0, listsGen = 0;
     private static volatile boolean scanDone = false;
@@ -207,13 +218,23 @@ final class StreamPreloader {
         }
     }
 
+    /** Keeps active extraction WebView awake if host Activity resumes during server loading. */
+    static void onHostResume() {
+        if (running && headless != null) {
+            try {
+                headless.onResume();
+                headless.resumeTimers();
+            } catch (Throwable ignored) { }
+        }
+    }
+
     /** Safely detaches the host when an Activity is destroyed (never leaks Activity window!). */
     static void detachHost(ViewGroup host) {
         if (host == null) return;
         if (headless != null && headless.getParent() == host) {
             try { host.removeView(headless); } catch (Throwable ignored) { }
             if (headlessCtx != null && App.app != null) {
-                try { headlessCtx.setBaseContext(App.app); } catch (Throwable ignored) { }
+                try { headlessCtx.setBaseContext(new ContextThemeWrapper(App.app, R.style.AppTheme)); } catch (Throwable ignored) { }
             }
         }
         if (activeHost == host) activeHost = null;
@@ -319,15 +340,16 @@ final class StreamPreloader {
         });
     }
 
-    /** Switches to ANY Site Server (1..30) directly inside PlayerActivity using the EXACT same engine as outside! */
+    /** Switches to ANY Site Server (1..30) directly inside PlayerActivity using the EXACT same engine as AnantPlay! */
     static void switchServerDirect(Context ctx, Intent metaIntent, Sites.Site targetSite, int serverNum, boolean allowAutoFailover, ReadyCallback cb) {
         if (ctx == null || metaIntent == null || targetSite == null) return;
         main.post(() -> {
             cancelAllInternal(true, false);
             final int gen = ++sessionGen;
             baseIntent = new Intent(metaIntent);
-            // CRITICAL: Always clear stale URL from previous server so Sites.deeplink() builds the fresh server link!
+            // CRITICAL: Always clear stale URL & pageUrl from previous server so Sites.deeplink() builds the fresh server link!
             baseIntent.removeExtra("url");
+            baseIntent.removeExtra("pageUrl");
             baseIntent.putExtra("site", targetSite.name);
             baseIntent.putExtra("siteUrl", targetSite.url);
             autoFailover = allowAutoFailover;
@@ -354,6 +376,7 @@ final class StreamPreloader {
                 return;
             }
             final int gen = sessionGen;
+            kickGen++;
             cancelServerTimeout();
             cancelHandoffWait();
             cancelExoStallTimeout();
@@ -366,6 +389,7 @@ final class StreamPreloader {
             autoFailover = false;
 
             if ("a".equals(kind) && label != null && !label.isEmpty()) {
+                audioNoop = "";
                 String siteKey = WebActivity.siteOf(String.valueOf(Uri.parse(curSite.url).getHost()));
                 App.prefs.edit().putString("siteAudio:" + siteKey, label).apply();
                 for (Map.Entry<String, String[]> e : pAudios.entrySet()) {
@@ -475,6 +499,7 @@ final class StreamPreloader {
 
     private static void tryNextServer(final int gen) {
         if (gen != sessionGen) return;
+        kickGen++;
         destroyHeadless();
         cancelServerTimeout();
         cancelHandoffWait();
@@ -496,11 +521,17 @@ final class StreamPreloader {
         scanDone = false;
         curPageUrl = "";
         curPageTitle = "";
+        audioTriedAt = "";
+        audioNoop = "";
+        retriedWarpFlip = false;
         pendingEpAfterLoad = null;
         holdForEpisode = false;
         episodeFound = false;
         curPoster = baseIntent != null ? String.valueOf(baseIntent.getStringExtra("poster")) : "";
         if ("null".equals(curPoster)) curPoster = "";
+
+        Runnable ml = pageMenusListener;
+        if (ml != null) main.post(ml);
 
         emitStatus(queueIdx == 1
             ? ("Connecting to Server " + curServerNum + "...")
@@ -607,7 +638,18 @@ final class StreamPreloader {
             out.url = site.url;
             out.needsSearch = !t.name.isEmpty();
         }
+        Log.i(TAG, "Server " + site.num + " (" + site.name + ") -> " + out.url + " (search=" + out.needsSearch + ", tmdb=" + t.tmdb + ", imdb=" + t.id + ")");
         return out;
+    }
+
+    private static void scheduleTimeout(final int gen, long ms) {
+        cancelServerTimeout();
+        serverTimeoutTask = () -> {
+            if (gen != sessionGen || !running || readyResult != null) return;
+            Log.w(TAG, "Server " + curServerNum + " timed out (" + ms + "ms)");
+            tryNextServer(gen);
+        };
+        main.postDelayed(serverTimeoutTask, ms);
     }
 
     private static void loadInHeadless(final int gen, final TargetServer site, final ResolvedTarget rt) {
@@ -622,8 +664,8 @@ final class StreamPreloader {
                 },
                 () -> {
                     if (gen != sessionGen || holdForEpisode || !running) return;
-                    // Give frame.js up to 850ms (or until scanDone) to report in-page sub-servers/qualities/Sub-Dub!
-                    if (scanDone || !pServers.isEmpty()) {
+                    // Give frame.js up to 1200ms (or until scanDone) to report in-page sub-servers/qualities/Sub-Dub!
+                    if (scanDone) {
                         onStreamCaptured(gen);
                     } else {
                         cancelHandoffWait();
@@ -632,7 +674,7 @@ final class StreamPreloader {
                             handoffWaiting = false;
                             if (gen == sessionGen && running && !holdForEpisode) onStreamCaptured(gen);
                         };
-                        main.postDelayed(handoffTask, 850L);
+                        main.postDelayed(handoffTask, 1200L);
                     }
                 }
             );
@@ -645,51 +687,107 @@ final class StreamPreloader {
             pendingEpAfterLoad = rt.needPressEpisode ? new int[]{rt.epSeason, rt.epNumber} : null;
             holdForEpisode = rt.needPressEpisode;
 
-            // Create WebView with MutableContextWrapper and MOUNT into active full-screen host!
-            Context baseCtx = (activeHost != null && activeHost.getContext() != null) ? activeHost.getContext() : App.app;
+            // Create WebView with AppTheme ContextThemeWrapper wrapped in MutableContextWrapper (100% WebActivity parity!)
+            Context baseCtx = (activeHost != null && activeHost.getContext() != null)
+                ? activeHost.getContext()
+                : new ContextThemeWrapper(App.app, R.style.AppTheme);
             headlessCtx = new MutableContextWrapper(baseCtx);
             WebView wv = headless = new WebView(headlessCtx);
 
-            // 100% IDENTICAL WebSettings to WebActivity — NEVER block CSS or images!
+            // 100% IDENTICAL WebSettings to AnantPlay's WebActivity!
             WebSettings s = wv.getSettings();
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
             s.setDatabaseEnabled(true);
             s.setMediaPlaybackRequiresUserGesture(false);
             s.setSupportMultipleWindows(true);
+            s.setBuiltInZoomControls(true);
+            s.setDisplayZoomControls(false);
             s.setLoadsImagesAutomatically(true);
             s.setBlockNetworkImage(false);
             s.setUseWideViewPort(true);
             s.setLoadWithOverviewMode(true);
             s.setCacheMode(WebSettings.LOAD_DEFAULT);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            if (Build.VERSION.SDK_INT >= 33) s.setAlgorithmicDarkeningAllowed(true);
             s.setUserAgentString(AdWebHelper.cleanChromeUa(s.getUserAgentString()));
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(wv, true);
 
-            // Always pick up fresh Sites.lateHosts() from deeplinks.json!
+            // Register bridge BEFORE document-start frame.js (exact WebActivity order!)
+            wv.addJavascriptInterface(new HeadlessBridge(gen, localSniffer), "AnantPlay");
+
             try { frameHook = "window.__apLate=" + Sites.lateHosts() + ";" + Sites.readAll(App.app.getAssets().open("frame.js")); }
             catch (IOException ignored) { }
             if (frameHook != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 WebViewCompat.addDocumentStartJavaScript(wv, frameHook, Collections.singleton("*"));
             }
 
-            wv.addJavascriptInterface(new HeadlessBridge(gen, localSniffer), "AnantPlay");
-
-            // Absorb pop-unders identically to WebActivity so they never steal clicks or block players!
+            // 100% AnantPlay WebActivity WebChromeClient parity (EME/DRM permissions, JS dialogs, smart same-site window.open!)
             wv.setWebChromeClient(new WebChromeClient() {
-                @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                    WebView dummy = new WebView(App.app);
-                    dummy.setWebViewClient(new WebViewClient() {
-                        @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                            main.post(() -> { try { dummy.destroy(); } catch (Throwable ignored) { } });
-                            return true;
+                @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback cb) {
+                    cb.invoke(origin, false, false);
+                }
+
+                @Override public void onPermissionRequest(PermissionRequest r) {
+                    List<String> ok = new ArrayList<>();
+                    for (String res : r.getResources()) {
+                        if (!res.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                            && !res.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                            ok.add(res);
                         }
+                    }
+                    if (ok.isEmpty()) r.deny(); else r.grant(ok.toArray(new String[0]));
+                }
+
+                @Override public boolean onJsAlert(WebView v, String url, String message, JsResult r) {
+                    r.confirm();
+                    return true;
+                }
+
+                @Override public boolean onJsConfirm(WebView v, String url, String message, JsResult r) {
+                    r.confirm();
+                    return true;
+                }
+
+                @Override public boolean onJsPrompt(WebView v, String url, String message, String def, JsPromptResult r) {
+                    r.cancel();
+                    return true;
+                }
+
+                @Override public boolean onJsBeforeUnload(WebView v, String url, String message, JsResult r) {
+                    r.confirm();
+                    return true;
+                }
+
+                @Override public Bitmap getDefaultVideoPoster() {
+                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                }
+
+                @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                    WebView probe = new WebView(App.app);
+                    final boolean[] done = {false};
+                    Runnable kill = () -> { try { probe.destroy(); } catch (Throwable ignored) { } };
+                    probe.setWebViewClient(new WebViewClient() {
+                        void handle(String u) {
+                            if (done[0] || u == null || u.startsWith("about:")) return;
+                            done[0] = true;
+                            main.post(kill);
+                            if (gen != sessionGen || !running || headless == null) return;
+                            // Open legitimate same-site player windows here; drop 3rd-party ad pop-unders!
+                            if (u.matches("(?i)https?://.+")
+                                && (WebActivity.sameSite(u, site.url) || WebActivity.sameSite(u, curPageUrl))
+                                && !(AdBlock.enabled() && AdBlock.blocked(String.valueOf(Uri.parse(u).getHost())))) {
+                                main.post(() -> { if (gen == sessionGen && running && headless != null) headless.loadUrl(u); });
+                            }
+                        }
+                        @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { handle(r.getUrl().toString()); return true; }
+                        @Override public void onPageStarted(WebView v, String u, Bitmap fav) { handle(u); v.stopLoading(); }
                     });
-                    ((WebView.WebViewTransport) resultMsg.obj).setWebView(dummy);
+                    ((WebView.WebViewTransport) resultMsg.obj).setWebView(probe);
                     resultMsg.sendToTarget();
-                    main.postDelayed(() -> { try { dummy.destroy(); } catch (Throwable ignored) { } }, 1500);
+                    main.postDelayed(() -> { if (!done[0]) { done[0] = true; kill.run(); } }, 2500);
                     return true;
                 }
             });
@@ -697,18 +795,25 @@ final class StreamPreloader {
             wv.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                     String u = r.getUrl().toString();
+                    String scheme = String.valueOf(r.getUrl().getScheme()).toLowerCase(Locale.ROOT);
+                    // 100% AnantPlay WebActivity parity: allow about:/data:/blob:/javascript: schemes!
+                    if (scheme.matches("about|data|blob|javascript")) return false;
                     if (!r.isForMainFrame()) return false;
-                    if (!u.startsWith("http://") && !u.startsWith("https://")) return true;
-                    return !(r.isRedirect() || WebActivity.sameSite(u, v.getUrl()) || WebActivity.sameSite(u, site.url));
+                    if (scheme.matches("https?")) {
+                        return !(r.isRedirect() || WebActivity.sameSite(u, v.getUrl()) || WebActivity.sameSite(u, site.url) || WebActivity.sameSite(u, curPageUrl));
+                    }
+                    return true;
                 }
 
                 @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                     if (gen != sessionGen) return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                     String u = r.getUrl().toString();
                     localSniffer.request(u, r.getRequestHeaders());
-                    // ONLY block known 3rd-party AdBlock hosts — NEVER block CSS, images, or disguised HLS chunks!
+                    // ONLY block known 3rd-party AdBlock hosts — NEVER block site assets, redirected site host, CSS, or images!
                     String host = r.getUrl().getHost();
-                    if (host == null || r.isForMainFrame() || !AdBlock.enabled() || !AdBlock.blocked(host) || WebActivity.sameSite("https://" + host, site.url)) {
+                    if (host == null || r.isForMainFrame() || !AdBlock.enabled() || !AdBlock.blocked(host)
+                        || WebActivity.sameSite("https://" + host, site.url)
+                        || (!curPageUrl.isEmpty() && WebActivity.sameSite("https://" + host, curPageUrl))) {
                         return null;
                     }
                     return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
@@ -737,11 +842,18 @@ final class StreamPreloader {
                     if (curPageTitle.startsWith("Attention Required") && !Warp.bypassed(key) && Warp.state == Warp.State.ON) {
                         Log.i(TAG, "Server " + curServerNum + " Cloudflare WARP block -> retrying DIRECT!");
                         Warp.setBypassed(key, true);
+                        curUsingWarp = false;
                         Warp.route(false, () -> { if (gen == sessionGen && v == headless) v.reload(); });
                         return;
                     }
+                    // Cloudflare Turnstile JS verification page -> wait patiently for redirect, do NOT kickPlay early!
+                    if (curPageTitle.startsWith("Just a moment")) {
+                        emitStatus("Verifying Server " + curServerNum + "...", false);
+                        scheduleTimeout(gen, autoFailover ? 12000L : 22000L);
+                        return;
+                    }
                     String lowT = curPageTitle.toLowerCase(Locale.ROOT);
-                    if (lowT.contains("404 not found") || lowT.contains("403 forbidden") || lowT.contains("access denied")) {
+                    if (autoFailover && (lowT.contains("404 not found") || lowT.contains("403 forbidden") || lowT.contains("access denied"))) {
                         Log.w(TAG, "Server " + curServerNum + " returned " + curPageTitle + " -> switching!");
                         tryNextServer(gen);
                         return;
@@ -769,6 +881,14 @@ final class StreamPreloader {
                 @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                     if (gen != sessionGen || !r.isForMainFrame() || !running) return;
                     if (String.valueOf(e.getDescription()).contains("ERR_ABORTED")) return;
+                    // Auto-flip WARP route ONCE on Indian ISP / WARP connection errors before failing!
+                    if (!retriedWarpFlip && Warp.state == Warp.State.ON) {
+                        retriedWarpFlip = true;
+                        curUsingWarp = !curUsingWarp;
+                        Log.i(TAG, "Server " + curServerNum + " error (" + e.getDescription() + ") -> retrying with WARP=" + curUsingWarp);
+                        Warp.route(curUsingWarp, () -> { if (gen == sessionGen && v == headless && running) v.loadUrl(rt.url); });
+                        return;
+                    }
                     Log.w(TAG, "Server " + curServerNum + " network error (" + e.getDescription() + ") -> next");
                     tryNextServer(gen);
                 }
@@ -785,21 +905,15 @@ final class StreamPreloader {
             final String siteKey = WebActivity.siteOf(String.valueOf(Uri.parse(site.url).getHost()));
             Warp.whenSettled(() -> {
                 if (gen != sessionGen || wv != headless) return;
-                boolean useWarp = !Warp.bypassed(siteKey);
-                Warp.route(useWarp, () -> {
+                curUsingWarp = !Warp.bypassed(siteKey);
+                Warp.route(curUsingWarp, () -> {
                     if (gen != sessionGen || wv != headless) return;
                     wv.loadUrl(rt.url);
 
                     long waitMs = autoFailover
                         ? (rt.needsSearch ? AUTO_SEARCH_TIMEOUT_MS : AUTO_SERVER_TIMEOUT_MS)
                         : (rt.needsSearch ? MANUAL_SEARCH_TIMEOUT_MS : MANUAL_SERVER_TIMEOUT_MS);
-                    cancelServerTimeout();
-                    serverTimeoutTask = () -> {
-                        if (gen != sessionGen || !running || readyResult != null) return;
-                        Log.w(TAG, "Server " + curServerNum + " timed out (" + waitMs + "ms)");
-                        tryNextServer(gen);
-                    };
-                    main.postDelayed(serverTimeoutTask, waitMs);
+                    scheduleTimeout(gen, waitMs);
                 });
             });
         } catch (Throwable t) {
@@ -829,52 +943,122 @@ final class StreamPreloader {
         } catch (Throwable ignored) { }
     }
 
-    /** Exact same multi-step JS + genuine trusted MotionEvent tap playback trigger as WebActivity.scheduleAutoKickPlay()! */
+    /**
+     * Pure AnantPlay-Parity Play Trigger:
+     * 1. Sends ONLY `postMessage({fp:'play'},'*')` (handled cleanly by assets/frame.js in ALL frames & cross-origin iframes)
+     *    + safe `<video>.play()` — NEVER clicks generic navbar `<button>` elements!
+     * 2. Late fallback (only if no stream captured by 4.8s / 10.2s): locates the EXACT bounding rect of the largest visible
+     *    `<video>` or `<iframe>` player and dispatches a genuine trusted MotionEvent tap at its exact dead-center!
+     */
     private static void kickPlay(final int gen, final WebView v) {
-        final String js =
+        final int myKick = ++kickGen;
+        final String safePlayJs =
             "(function(){try{"
             + "postMessage({fp:'play'},'*');"
             + "var vids=document.querySelectorAll('video');"
             + "for(var i=0;i<vids.length;i++){try{vids[i].muted=true;vids[i].play().catch(function(){});}catch(e){}}"
-            + "var btns=document.querySelectorAll('button,[role=button],.play,.vjs-big-play-button,.plyr__control--overlaid,[class*=play-btn],[aria-label*=Play],[aria-label*=play]');"
-            + "for(var j=0;j<btns.length;j++){"
-            + "  var r=btns[j].getBoundingClientRect();"
-            + "  if(r.width>=24&&r.height>=24&&r.top>=0&&r.top<window.innerHeight){try{btns[j].click();}catch(e){} break;}"
-            + "}"
             + "}catch(e){}})()";
 
-        for (long d : new long[]{500, 1400, 3000, 5500, 8500, 12000}) {
+        for (long d : new long[]{800, 2200, 4500, 7500, 11500, 16000}) {
             main.postDelayed(() -> {
-                if (gen != sessionGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
+                if (gen != sessionGen || myKick != kickGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
                 try {
                     if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         v.evaluateJavascript(frameHook, null);
                     }
-                    v.evaluateJavascript(js, null);
+                    v.evaluateJavascript(safePlayJs, null);
                 } catch (Throwable ignored) { }
             }, d);
         }
 
-        // Genuine trusted tap on the full-screen mounted WebView (triggers user-gesture-locked embed players!)
-        for (long tapAt : new long[]{2200, 5000, 9000}) {
+        // Precision player-only tap fallback (NEVER taps navbar, menus, or random page coordinates!)
+        for (long tapAt : new long[]{4800, 10200}) {
             main.postDelayed(() -> {
-                if (gen != sessionGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
-                int w = v.getWidth(), h = v.getHeight();
-                if (w < 100 || h < 100) return;
-                long now = SystemClock.uptimeMillis();
-                float cx = w * 0.5f, cy = h * 0.42f;
-                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0);
-                MotionEvent up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0);
-                try {
-                    v.dispatchTouchEvent(down);
-                    v.dispatchTouchEvent(up);
-                } catch (Throwable ignored) { }
-                finally {
-                    down.recycle();
-                    up.recycle();
-                }
+                if (gen != sessionGen || myKick != kickGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
+                tapLargestPlayerFrame(gen, myKick, v);
             }, tapAt);
         }
+    }
+
+    private static void tapLargestPlayerFrame(final int gen, final int myKick, final WebView v) {
+        final String findPlayerJs =
+            "(function(){try{"
+            + "var best=null,area=0;"
+            + "var els=document.querySelectorAll('video,iframe');"
+            + "for(var i=0;i<els.length;i++){"
+            + "  var r=els[i].getBoundingClientRect();"
+            + "  if(r.width>=200&&r.height>=120&&r.bottom>60&&r.top<window.innerHeight){"
+            + "    var a=r.width*r.height; if(a>area){area=a; best=r;}"
+            + "  }"
+            + "}"
+            + "if(!best) return '';"
+            + "var sx=(best.left+best.width*0.5)/Math.max(1,window.innerWidth);"
+            + "var sy=(best.top+best.height*0.5)/Math.max(1,window.innerHeight);"
+            + "return sx.toFixed(4)+','+sy.toFixed(4);"
+            + "}catch(e){return '';}})()";
+        try {
+            v.evaluateJavascript(findPlayerJs, res -> {
+                if (gen != sessionGen || myKick != kickGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
+                if (res == null) return;
+                String clean = res.replace("\"", "").trim();
+                if (!clean.contains(",")) return;
+                try {
+                    String[] p = clean.split(",");
+                    float sx = Float.parseFloat(p[0]), sy = Float.parseFloat(p[1]);
+                    if (sx <= 0.02f || sx >= 0.98f || sy <= 0.05f || sy >= 0.95f) return;
+                    int w = v.getWidth(), h = v.getHeight();
+                    if (w < 100 || h < 100) return;
+                    float cx = w * sx, cy = h * sy;
+                    long now = SystemClock.uptimeMillis();
+                    MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0);
+                    MotionEvent up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0);
+                    try {
+                        v.dispatchTouchEvent(down);
+                        v.dispatchTouchEvent(up);
+                    } finally {
+                        down.recycle();
+                        up.recycle();
+                    }
+                } catch (Throwable ignored) { }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    /** Exact WebActivity.tryPreferredAudio() parity: auto-picks preferred Hindi/English/Dub audio if offered by the page! */
+    private static boolean tryPreferredAudio(final int gen) {
+        if (curSite == null || headless == null || pAudios.size() < 2) return false;
+        String siteKey = WebActivity.siteOf(String.valueOf(Uri.parse(curSite.url).getHost()));
+        String picked = App.prefs.getString("siteAudio:" + siteKey, "");
+        if (picked.isEmpty()) {
+            for (String[] v : pAudios.values()) {
+                if (PlayerActivity.preferredLanguage(v[0])) { picked = v[0]; break; }
+            }
+        }
+        final String want = picked;
+        if (want.isEmpty() || curPageUrl.equals(audioTriedAt) || want.equals(audioNoop)) return false;
+        audioTriedAt = curPageUrl;
+        String wantKey = null, nowKey = null;
+        for (Map.Entry<String, String[]> e : pAudios.entrySet()) {
+            if (e.getValue()[0].equalsIgnoreCase(want)) wantKey = e.getKey();
+            if (!e.getValue()[1].isEmpty()) nowKey = e.getKey();
+        }
+        if (wantKey == null || wantKey.equals(nowKey)) return false;
+        cancelHandoffWait();
+        if (sniffer != null) sniffer.switching();
+        String[] wantVal = pAudios.get(wantKey);
+        headless.evaluateJavascript("postMessage({fp:'click',k:" + JSONObject.quote(wantKey) + ",kind:'a',label:" + JSONObject.quote(wantVal == null ? "" : wantVal[0]) + "},'*')", null);
+        final String backKey = nowKey;
+        main.postDelayed(() -> {
+            if (gen != sessionGen || !running || (sniffer != null && sniffer.has())) return;
+            if (backKey != null && headless != null) {
+                String[] bv = pAudios.get(backKey);
+                headless.evaluateJavascript("postMessage({fp:'click',k:" + JSONObject.quote(backKey) + ",kind:'a',label:" + JSONObject.quote(bv == null ? "" : bv[0]) + "},'*')", null);
+            } else {
+                audioNoop = want;
+            }
+            if (sniffer != null) sniffer.unswitch();
+        }, 3200L);
+        return true;
     }
 
     private static void pauseHeadlessQuietly() {
@@ -890,8 +1074,11 @@ final class StreamPreloader {
         Sniffer.Hit h = sniffer.lastSeen();
         if (h == null || h.url == null || h.url.isEmpty()) return;
         sniffer.handedOff(h);
+        kickGen++;
         cancelServerTimeout();
         cancelHandoffWait();
+
+        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
 
         Map<String, String> hd = new HashMap<>();
         String ua = headless != null ? headless.getSettings().getUserAgentString() : AdWebHelper.cleanChromeUa(null);
@@ -1070,6 +1257,7 @@ final class StreamPreloader {
 
     private static void markAllFailed(int gen) {
         if (gen != sessionGen) return;
+        kickGen++;
         destroyHeadless();
         cancelServerTimeout();
         cancelHandoffWait();
@@ -1133,6 +1321,7 @@ final class StreamPreloader {
 
     private static void cancelAllInternal(boolean releaseReady, boolean clearListeners) {
         sessionGen++;
+        kickGen++;
         cancelServerTimeout();
         cancelHandoffWait();
         cancelExoStallTimeout();
@@ -1223,11 +1412,12 @@ final class StreamPreloader {
                 scanDone = true;
                 Runnable ml = pageMenusListener;
                 if (ml != null) ml.run();
+                if (tryPreferredAudio(gen)) return;
                 if (handoffWaiting && running && !holdForEpisode) {
                     cancelHandoffWait();
                     onStreamCaptured(gen);
                 }
-            }, 180L);
+            }, 220L);
         }
         @JavascriptInterface public void openNative() { }
         @JavascriptInterface public void videoPlaying() { }

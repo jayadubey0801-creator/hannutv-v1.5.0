@@ -652,49 +652,62 @@ public class WebActivity extends Activity {
         });
     }
 
-    /** Reliably triggers playback behind the dark HANNUTV curtain on both Mobile and slower Android TVs. */
+    /** Pure AnantPlay-parity play trigger: uses frame.js postMessage({fp:'play'}) + safe <video>.play() + exact player-iframe tap (NEVER clicks navbar <button>!). */
     void scheduleAutoKickPlay(WebView v) {
-        final String fallbackClickJs =
+        final String safePlayJs =
             "(function(){try{"
             + "postMessage({fp:'play'},'*');"
             + "var vids=document.querySelectorAll('video');"
             + "for(var i=0;i<vids.length;i++){try{vids[i].play().catch(function(){});}catch(e){}}"
-            + "var btns=document.querySelectorAll('button,[role=button],.play,.vjs-big-play-button,.plyr__control--overlaid,[class*=play-btn],[aria-label*=Play],[aria-label*=play]');"
-            + "for(var j=0;j<btns.length;j++){"
-            + "  var r=btns[j].getBoundingClientRect();"
-            + "  if(r.width>=24&&r.height>=24&&r.top>=0&&r.top<window.innerHeight){try{btns[j].click();}catch(e){} break;}"
-            + "}"
             + "}catch(e){}})()";
 
-        for (long at : new long[]{1200, 3000, 6000, 10000, 15000}) {
+        for (long at : new long[]{900, 2500, 5000, 8500, 13000}) {
             App.main.postDelayed(() -> {
                 if (!sniffer.has() && !isFinishing() && !isDestroyed() && v != null) {
                     if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         v.evaluateJavascript(frameHook, null);
                     }
-                    v.evaluateJavascript(fallbackClickJs, null);
+                    v.evaluateJavascript(safePlayJs, null);
                 }
             }, at);
         }
 
-        // Dispatch a genuine isTrusted=true touch tap at center of hidden WebView on TV/stealth if stream hasn't started
-        for (long tapAt : new long[]{4500, 9500}) {
+        final String findPlayerJs =
+            "(function(){try{"
+            + "var best=null,area=0;"
+            + "var els=document.querySelectorAll('video,iframe');"
+            + "for(var i=0;i<els.length;i++){"
+            + "  var r=els[i].getBoundingClientRect();"
+            + "  if(r.width>=200&&r.height>=120&&r.bottom>60&&r.top<window.innerHeight){"
+            + "    var a=r.width*r.height; if(a>area){area=a; best=r;}"
+            + "  }"
+            + "}"
+            + "if(!best) return '';"
+            + "var sx=(best.left+best.width*0.5)/Math.max(1,window.innerWidth);"
+            + "var sy=(best.top+best.height*0.5)/Math.max(1,window.innerHeight);"
+            + "return sx.toFixed(4)+','+sy.toFixed(4);"
+            + "}catch(e){return '';}})()";
+
+        for (long tapAt : new long[]{5000, 10500}) {
             App.main.postDelayed(() -> {
                 if (!stealthMode || sniffer.has() || isFinishing() || isDestroyed() || v == null) return;
-                int w = v.getWidth(), h = v.getHeight();
-                if (w < 100 || h < 100) return;
-                long now = SystemClock.uptimeMillis();
-                float cx = w * 0.5f, cy = h * 0.45f;
-                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0);
-                MotionEvent up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0);
-                try {
-                    v.dispatchTouchEvent(down);
-                    v.dispatchTouchEvent(up);
-                } catch (Throwable ignored) { }
-                finally {
-                    down.recycle();
-                    up.recycle();
-                }
+                v.evaluateJavascript(findPlayerJs, res -> {
+                    if (sniffer.has() || isFinishing() || isDestroyed() || res == null) return;
+                    String clean = res.replace("\"", "").trim();
+                    if (!clean.contains(",")) return;
+                    try {
+                        String[] p = clean.split(",");
+                        float sx = Float.parseFloat(p[0]), sy = Float.parseFloat(p[1]);
+                        if (sx <= 0.02f || sx >= 0.98f || sy <= 0.05f || sy >= 0.95f) return;
+                        int w = v.getWidth(), h = v.getHeight();
+                        if (w < 100 || h < 100) return;
+                        long now = SystemClock.uptimeMillis();
+                        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, w * sx, h * sy, 0);
+                        MotionEvent up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, w * sx, h * sy, 0);
+                        try { v.dispatchTouchEvent(down); v.dispatchTouchEvent(up); }
+                        finally { down.recycle(); up.recycle(); }
+                    } catch (Throwable ignored) { }
+                });
             }, tapAt);
         }
     }
