@@ -193,24 +193,17 @@ public class TitleActivity extends Home {
             info.addView(box);   // beside the poster, not a block of its own under it
         }
 
-        List<Sites.Site> sites = options();
         Sites.Site site = chosen();
         pickedUrl = site == null ? null : site.url;
-        int chosenNum = 1;
-        if (site != null) {
-            for (int i = 0; i < sites.size(); i++) {
-                if (Sites.same(sites.get(i).url, site.url)) { chosenNum = i + 1; break; }
-            }
-        }
 
-        // Centered Animated "Watch Now" Hero CTA (right in the middle between Details & Cast/Servers!)
+        // Centered Animated "Watch Now" Hero CTA (GhostFlix single-source with all sub-servers & multi-dub inside Player!)
         LinearLayout heroCtaWrap = new LinearLayout(this);
         heroCtaWrap.setOrientation(LinearLayout.VERTICAL);
         heroCtaWrap.setGravity(Gravity.CENTER_HORIZONTAL);
         heroCtaWrap.setClipChildren(false);
         heroCtaWrap.setPadding(0, u(14, 12), 0, u(10, 8));
 
-        TextView watch = text(site == null ? App.t(R.string.title_no_site) : ("Watch Now  ·  Server " + chosenNum), sp(17, 16), 0xFFFFFFFF, true);
+        TextView watch = text("Watch Now", sp(17, 16), 0xFFFFFFFF, true);
         watch.setGravity(Gravity.CENTER);
         watch.setPadding(dp(30), dp(13), dp(30), dp(13));
         icon(watch, R.drawable.ic_pb_play);
@@ -285,18 +278,7 @@ public class TitleActivity extends Home {
         col.addView(bannerView);
         if (firstCard == null) firstCard = watch;
 
-        if (sites.isEmpty()) sourcesNote(Sources.SITES);
-        if (!sites.isEmpty()) {
-            col.addView(heading(App.t(R.string.title_watch_heading, "").split("\u00B7")[0].trim()));
-            if (t.series()) {
-                LinearLayout row = row();
-                for (int i = 0; i < sites.size(); i++) row.addView(siteCard(sites.get(i), true, i + 1));
-            } else {
-                Grid grid = new Grid(col);
-                for (Sites.Site s : sites) grid.add(s);
-                cardW = App.tv ? 220 : 156;
-            }
-        }
+        // GhostFlix-only mode: all sub-servers & multi-dub audio appear cleanly inside PlayerActivity!
         if (t.series() && !t.episodes.isEmpty()) episodes();
         if (!slidIn) {
             slidIn = true;
@@ -400,24 +382,9 @@ public class TitleActivity extends Home {
      * The sites for this kind of title: your favorites first (all of them, anime too: you added them), then the sources' sites.
      * Anime gets only dedicated anime sites from the sources, and the TV ones only if there are none.
      */
-    /** Single unified source of truth for Server 1..30 directly from Sites.java + Sources.java across TitleActivity, PlayerActivity & StreamPreloader! */
+    /** Single unified GhostFlix source across TitleActivity, PlayerActivity & StreamPreloader (all sub-servers + dubs live inside Player!). */
     static List<Sites.Site> serverOptions(boolean isSeries, boolean isAnime) {
-        List<Sites.Site> row = Sites.load().get(isAnime ? Cats.ANIME : isSeries ? Cats.TV : Cats.MOVIES);
-        if (isAnime && row != null) {
-            List<Sites.Site> only = new ArrayList<>();
-            for (Sites.Site s : row) if (s.group.toLowerCase(java.util.Locale.ROOT).contains("anime")) only.add(s);
-            if (!only.isEmpty()) row = only;
-        }
-        if (isAnime && (row == null || row.isEmpty())) row = Sites.load().get(Cats.TV);
-        if (row != null) {
-            String kind = isAnime ? "anime" : isSeries ? "tv" : "movie";
-            row = new ArrayList<>(row);
-            row.sort(java.util.Comparator.comparing(s -> !Sites.hasLink(s.url, kind)));
-        }
-        List<Sites.Site> out = new ArrayList<>();
-        out.addAll(Sites.favorites());
-        if (row != null) for (Sites.Site s : row) if (!Sites.has(out, s.url) && out.size() < 30) out.add(s);
-        return out;
+        return java.util.Collections.singletonList(Sites.ghostflix());
     }
 
     List<Sites.Site> options() {
@@ -444,10 +411,14 @@ public class TitleActivity extends Home {
         return pickedUrl != null && Sites.same(s.url, pickedUrl);
     }
 
-    android.content.Intent titleIntent(Sites.Site s) {
-        String link = Sites.deeplink(s.url, t);
-        android.content.Intent in = WebActivity.open(this, s.name, s.url, link != null ? link : s.url).putExtra("stealth", true);
-        return link != null ? in.putExtra("play", !t.series()) : in.putExtra("q", t.name).putExtra("year", t.year);
+    android.content.Intent titleIntent(Sites.Site s, int epSeason, int epNum) {
+        String defaultKey = Sites.GHOST_SERVERS[0].key;
+        String link = Sites.ghostflixPlayUrl(t.tmdb, t.series(), epSeason, epNum, defaultKey);
+        android.content.Intent in = WebActivity.open(this, "GhostFlix", Sites.GHOSTFLIX_URL, link != null ? link : Sites.GHOSTFLIX_URL)
+            .putExtra("stealth", true)
+            .putExtra("ghostServer", defaultKey)
+            .putExtra("play", true);
+        return link != null ? in : in.putExtra("q", t.name).putExtra("year", t.year);
     }
 
     /** Always shows the 15-second ad (used by Watch button and every Server 1/2/3... card click). */
@@ -473,10 +444,12 @@ public class TitleActivity extends Home {
             for (Catalog.Episode x : t.episodes)
                 if (at != null ? x.season == at[0] && x.number == at[1] : e == null || x.season < e.season || (x.season == e.season && x.number < e.number)) e = x;
         }
-        android.content.Intent next = withTitle(titleIntent(s))
-            .putExtra("forceServer1", s == chosen())
-            .putExtra("season", e == null ? 0 : e.season)
-            .putExtra("episode", e == null ? 0 : e.number);
+        int sNum = e == null ? (t.series() ? Math.max(1, season) : 0) : e.season;
+        int eNum = e == null ? (t.series() ? 1 : 0) : e.number;
+        android.content.Intent next = withTitle(titleIntent(s, sNum, eNum))
+            .putExtra("forceServer1", true)
+            .putExtra("season", sNum)
+            .putExtra("episode", eNum);
         boolean adsOn = getIntent().getBooleanExtra("adsEnabled", true) && HannuConfig.adsEnabled();
         if (adsOn && !adShownThisTitle) {
             adShownThisTitle = true;

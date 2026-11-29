@@ -112,6 +112,7 @@ public class PlayerActivity extends Activity {
     List<HannuTmdb.EpItem> tmdbSeasonEps = new ArrayList<>();
     boolean pDescExpanded, serverFailedMode, waitingPreloadMode;
     int pSelectedSeason = 1;
+    String activeGhostServerKey = Sites.GHOST_SERVERS[0].key;
     // Zero-allocation reusable buffers for 0.1s (100ms) real-time 8-zone RGB extraction
     android.graphics.Bitmap rgbSampleBmp;
     final int[] rgbPxBuf = new int[36 * 20];
@@ -195,6 +196,8 @@ public class PlayerActivity extends Activity {
         String url = getIntent().getStringExtra("url");
         if ((url == null || url.isEmpty()) && !serverFailedMode && !usePreload) { finish(); return; }
         base = url != null ? Sniffer.path(url) : "";
+        String initGs = getIntent().getStringExtra("ghostServer");
+        if (initGs != null) activeGhostServerKey = initGs;
         Subs.delayMs = 0;
         if (getIntent().hasExtra("mime")) sibs = Iptv.siblings(channel());
         buildUi();
@@ -655,7 +658,7 @@ public class PlayerActivity extends Activity {
         chipPrev = chip(R.drawable.ic_p_prev, () -> { int[] n = episodeStep(-1); if (n != null) playEpisode(n[0], n[1]); else playChannel(channelStep(-1)); });
         chipNext = chip(R.drawable.ic_p_next, () -> { int[] n = episodeStep(1); if (n != null) playEpisode(n[0], n[1]); else playChannel(channelStep(1)); });
         chipQuality = chip(R.drawable.ic_p_quality, this::pickQuality);
-        chipAudio = chip(R.drawable.ic_p_language, () -> pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO, App.t(R.string.player_audio), false));
+        chipAudio = chip(R.drawable.ic_p_language, this::pickAudioOrDub);
         chipDub = chip(R.drawable.ic_p_language, this::pickSubDub);
         chipEpisodes = chip(R.drawable.ic_p_episodes, () -> {
             if (shelfOpen) { closePanel(); return; }   // pressed again: the strip closes
@@ -1161,9 +1164,8 @@ public class PlayerActivity extends Activity {
         Tracks t = player.getCurrentTracks();
         Map<String, String[]> pageServersMap = activePageServers();
         Map<String, String[]> pageQualitiesMap = activePageQualities();
-        String cur = "";
-        for (String[] v : pageServersMap.values()) if (!v[1].isEmpty()) cur = v[0];
-        show(chipServers, !pageServersMap.isEmpty(), cur.isEmpty() ? App.t(R.string.player_servers) : App.t(R.string.player_servers_now, cur));
+        String cur = getIntent().hasExtra("mime") ? "" : Sites.ghostServerName(activeGhostServerKey);
+        show(chipServers, !getIntent().hasExtra("mime"), cur.isEmpty() ? App.t(R.string.player_servers) : App.t(R.string.player_servers_now, cur));
         int video = 0, audio = 0, text = 0;
         String audioNow = "", textNow = null;
         for (Tracks.Group g : t.getGroups()) {
@@ -1222,7 +1224,7 @@ public class PlayerActivity extends Activity {
         ((ImageView) chipRotate.getChildAt(0)).setImageResource(landscape() ? R.drawable.ic_p_fullscreen_exit : R.drawable.ic_p_fullscreen);
         show(chipRotate, !App.tv, App.t(landscape() ? R.string.player_portrait : R.string.player_full_screen));
         fitChips();
-        refreshPortraitPills(q, audio > 1 ? audioNow : "", subsOn ? textNow : null, cur, sp, info);
+        refreshPortraitPills(q, audio, audio > 1 ? audioNow : "", subsOn ? textNow : null, cur, sp, info);
     }
 
     // One compact centred row of icon buttons; on a narrow screen they shrink to fit, never wrapping.
@@ -1805,9 +1807,19 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    // The page's own server list, read from the page when the stream started (works for BOTH WebActivity & StreamPreloader!)
+    /** Shows ALL 14 GhostFlix servers in Landscape & Android TV menu (instant direct URL switch!). */
     void pickServer() {
-        pickFromPage(activePageServers(), "s", App.t(R.string.player_servers), App.t(R.string.player_no_servers));
+        if (getIntent().hasExtra("mime")) { say(App.t(R.string.player_no_servers)); return; }
+        String[] labels = new String[Sites.GHOST_SERVERS.length];
+        for (int i = 0; i < Sites.GHOST_SERVERS.length; i++) {
+            Sites.GhostServer gs = Sites.GHOST_SERVERS[i];
+            boolean isOn = gs.key.equalsIgnoreCase(activeGhostServerKey == null ? "" : activeGhostServerKey);
+            labels[i] = gs.name + (isOn ? "  \u2713" : "");
+        }
+        sheet("All Servers (" + Sites.GHOST_SERVERS.length + ")", labels, (d, i) -> {
+            Sites.GhostServer picked = Sites.GHOST_SERVERS[i];
+            switchToGhostServer(picked.key, picked.name);
+        });
     }
 
     // Quality: the stream's own choices if it has several, else the page's quality list (a page that serves one playlist per quality)
@@ -2287,14 +2299,22 @@ public class PlayerActivity extends Activity {
         return best == 0 ? null : new int[]{(int) (best / 100000), (int) (best % 100000)};
     }
 
-    /** Leave the player and let the page open that episode (WebActivity.openEpisode); its stream comes back here. */
+    /** Opens any season/episode directly on GhostFlix (works in Portrait, Landscape, & Android TV without leaving Player!). */
     void playEpisode(int season, int episode) {
         WebActivity page = WebActivity.active;
-        if (page == null) { finish(); return; }
-        page.pendingEpisode = new int[]{season, episode};
+        if (page != null) {
+            page.pendingEpisode = new int[]{season, episode};
+            Toast.makeText(this, App.t(R.string.player_season_episode, season, episode), Toast.LENGTH_SHORT).show();
+            keepWeb = true;
+            finish();
+            return;
+        }
+        carryMs = 0;
+        getIntent().putExtra("season", season).putExtra("episode", episode);
+        pSelectedSeason = season;
+        episodeLine();
         Toast.makeText(this, App.t(R.string.player_season_episode, season, episode), Toast.LENGTH_SHORT).show();
-        keepWeb = true;
-        finish();
+        switchToGhostServer(activeGhostServerKey, Sites.ghostServerName(activeGhostServerKey));
     }
 
     int panelSeason;
@@ -2857,6 +2877,11 @@ public class PlayerActivity extends Activity {
     /** Connects to StreamPreloader (which already started pre-buffering during the 15s Ad!). */
     void attachToStreamPreloader() {
         StreamPreloader.attachHost(preloaderHost);
+        StreamPreloader.setPageMenusListener(() -> {
+            if (isFinishing()) return;
+            refreshChips();
+            renderPortraitServers();
+        });
         StreamPreloader.HotResult ready = StreamPreloader.claimReadyResult();
         if (ready != null) {
             adoptHotResult(ready);
@@ -2898,6 +2923,8 @@ public class PlayerActivity extends Activity {
         in.putStringArrayListExtra("subs", res.subs);
         in.putExtra("site", res.siteName);
         in.putExtra("siteUrl", res.siteUrl);
+        activeGhostServerKey = res.ghostServerKey != null ? res.ghostServerKey : "";
+        in.putExtra("ghostServer", activeGhostServerKey);
         if (res.pageTitle != null && !res.pageTitle.isEmpty()) in.putExtra("pageTitle", res.pageTitle);
         if (res.pageUrl != null && !res.pageUrl.isEmpty()) in.putExtra("pageUrl", res.pageUrl);
         if (res.poster != null && !res.poster.isEmpty()) in.putExtra("image", res.poster);
@@ -3270,30 +3297,30 @@ public class PlayerActivity extends Activity {
         portraitBody.addView(actScroll, aslp);
 
         pPillConnectTv = actionPill(R.drawable.ic_tv, "Connect TV", Color.WHITE, Home.ACCENT, this::connectTvAction);
-        pPillWatchlist = actionPill(R.drawable.ic_add, "Add to Watchlist", Color.WHITE, 0xFF211D2B, this::togglePortraitWatchlist);
+        pPillAudio = actionPill(R.drawable.ic_p_language, "Audio", Home.GREEN, 0xFF241B35, this::pickAudioOrDub);
+        pPillAudio.setVisibility(View.GONE);
         pPillShare = actionPill(R.drawable.ic_p_forward, "Share", Color.WHITE, 0xB8211D2B, this::shareCurrentTitle);
         ((ImageView) pPillShare.getChildAt(0)).setImageDrawable(HannuTmdb.shareIcon(this, Color.WHITE));
+        pPillWatchlist = actionPill(R.drawable.ic_add, "Add to Watchlist", Color.WHITE, 0xFF211D2B, this::togglePortraitWatchlist);
         pPillDownload = actionPill(R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B, this::confirmDownload);
-        pPillSearch = actionPill(R.drawable.ic_search, "Search", Color.WHITE, 0xFF211D2B, () -> startActivity(new Intent(this, SearchActivity.class)));
-        pPillRotate = actionPill(R.drawable.ic_p_fullscreen, "Rotate", Color.WHITE, 0xFF211D2B, this::toggleRotate);
         pPillQuality = actionPill(R.drawable.ic_p_quality, "Quality", Color.WHITE, 0xFF211D2B, this::pickQuality);
-        pPillAudio = actionPill(R.drawable.ic_p_language, "Audio", Color.WHITE, 0xFF211D2B, () -> { if (player != null) pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO, App.t(R.string.player_audio), false); });
-        pPillDub = actionPill(R.drawable.ic_p_language, "Sub / Dub", Color.WHITE, 0xFF211D2B, this::pickSubDub);
         pPillSubs = actionPill(R.drawable.ic_p_subs, "Subtitles", Color.WHITE, 0xFF211D2B, () -> { if (player != null) pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_TEXT, App.t(R.string.player_subtitles), true); });
-        pPillServers = actionPill(R.drawable.ic_p_servers, "Servers", Color.WHITE, 0xFF211D2B, this::pickServer);
+        pPillRotate = actionPill(R.drawable.ic_p_fullscreen, "Rotate", Color.WHITE, 0xFF211D2B, this::toggleRotate);
+        pPillSearch = actionPill(R.drawable.ic_search, "Search", Color.WHITE, 0xFF211D2B, () -> startActivity(new Intent(this, SearchActivity.class)));
         pPillMore = actionPill(R.drawable.ic_p_tune, "More", Color.WHITE, 0xFF211D2B, this::more);
+        pPillDub = null;
+        pPillServers = null;
 
+        // Visible top action bar: Connect TV -> Multi-Dub/Audio (auto-shown right here!) -> Share -> Watchlist -> Download -> Quality -> Subtitles -> Rotate -> Search -> More
         pActionRow.addView(pPillConnectTv);
-        pActionRow.addView(pPillWatchlist);
-        pActionRow.addView(pPillShare);
-        pActionRow.addView(pPillDownload);
-        pActionRow.addView(pPillSearch);
-        pActionRow.addView(pPillQuality);
         pActionRow.addView(pPillAudio);
-        pActionRow.addView(pPillDub);
+        pActionRow.addView(pPillShare);
+        pActionRow.addView(pPillWatchlist);
+        pActionRow.addView(pPillDownload);
+        pActionRow.addView(pPillQuality);
         pActionRow.addView(pPillSubs);
-        pActionRow.addView(pPillServers);
         pActionRow.addView(pPillRotate);
+        pActionRow.addView(pPillSearch);
         pActionRow.addView(pPillMore);
 
         // 4. Expandable Description Card
@@ -3393,23 +3420,97 @@ public class PlayerActivity extends Activity {
         pill.setBackground(Home.rounded(bgColor, dp(20)));
     }
 
-    void refreshPortraitPills(String quality, String audio, String subs, String server, float speed, List<String> infoParts) {
+    /** Unified Multi-Dub & Audio Switcher: combines BOTH ExoPlayer stream audio tracks (instant switch!) AND GhostFlix page Dub/Audio options! */
+    void pickAudioOrDub() {
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+
+        // 1. Live Stream Audio Tracks (HLS/DASH multi-dub: Hindi, English, Tamil, Telugu, Dual Audio -> 0ms instant switch!)
+        int streamTracks = 0;
+        if (player != null) {
+            Tracks tracks = player.getCurrentTracks();
+            int n = 0;
+            for (Tracks.Group g : tracks.getGroups()) {
+                if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+                TrackGroup tg = g.getMediaTrackGroup();
+                for (int t = 0; t < g.length; t++) {
+                    if (!g.isTrackSupported(t)) continue;
+                    androidx.media3.common.Format f = g.getTrackFormat(t);
+                    String lbl = labelOf(f, R.string.player_audio_n, ++n);
+                    boolean selected = g.isTrackSelected(t);
+                    final TrackSelectionOverride ov = new TrackSelectionOverride(tg, t);
+                    final String langCode = f.language == null ? "" : f.language;
+                    labels.add(lbl + (selected ? "  ✓" : ""));
+                    actions.add(() -> {
+                        if (player == null) return;
+                        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .addOverride(ov).build());
+                        if (!langCode.isEmpty() && !langCode.equals("und")) {
+                            App.prefs.edit().putString("audioLang", langCode).apply();
+                        }
+                        say(lbl);
+                        refreshChips();
+                    });
+                    streamTracks++;
+                }
+            }
+        }
+
+        // 2. Page-level Dub / Audio Language options from GhostFlix (Sub / Dub / Hindi / Multi-Audio buttons)
+        Map<String, String> dubs = subDub();
+        String nowDub = subDubNow();
+        if (dubs.size() >= 2) {
+            for (Map.Entry<String, String> e : dubs.entrySet()) {
+                String lbl = e.getKey(), key = e.getValue();
+                boolean selected = lbl.equalsIgnoreCase(nowDub);
+                labels.add((streamTracks > 0 ? "Dub · " : "") + lbl + (selected ? "  ✓" : ""));
+                actions.add(() -> switchSubDub(lbl, key));
+            }
+        }
+
+        if (labels.isEmpty()) {
+            say(App.t(R.string.player_no_audio));
+            return;
+        }
+        sheet("Audio & Dub Language", labels.toArray(new String[0]), (d, i) -> actions.get(i).run());
+    }
+
+    void refreshPortraitPills(String quality, int streamAudioCount, String audio, String subs, String server, float speed, List<String> infoParts) {
         if (portraitBody == null) return;
         if (pTitleView != null && title != null) pTitleView.setText(Home.cleanDisplayTitle(title.getText().toString()));
 
         List<String> meta = new ArrayList<>();
         String rStr = tmdbDetails != null && !tmdbDetails.rating.isEmpty() ? tmdbDetails.rating : (detailInfo != null ? detailInfo.rating : "");
         String yStr = tmdbDetails != null && !tmdbDetails.year.isEmpty() ? tmdbDetails.year : (detailInfo != null ? detailInfo.year : "");
-        if (rStr != null && !rStr.isEmpty()) meta.add("\u2605 " + rStr);
+        if (rStr != null && !rStr.isEmpty()) meta.add("★ " + rStr);
         if (yStr != null && !yStr.isEmpty() && !"null".equals(yStr)) meta.add(yStr);
         if (infoParts != null) meta.addAll(infoParts);
         if (pMetaView != null) {
-            pMetaView.setText(String.join("  \u00B7  ", meta));
+            pMetaView.setText(String.join("  ·  ", meta));
             pMetaView.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
         }
 
         boolean isCasting = casting != null;
         updatePill(pPillConnectTv, true, R.drawable.ic_tv, isCasting ? ("On " + casting) : "Connect TV", Color.WHITE, isCasting ? 0xFF15803D : Home.ACCENT);
+
+        // Prominent Multi-Dub / Audio Language pill RIGHT NEXT TO Connect TV & Share whenever movie has multiple dubs/audio!
+        Map<String, String> dubs = subDub();
+        int totalDubs = (streamAudioCount > 1 ? streamAudioCount : 0) + (dubs.size() >= 2 ? dubs.size() : 0);
+        boolean multiDub = streamAudioCount > 1 || dubs.size() >= 2;
+        if (pPillAudio != null) {
+            if (multiDub) {
+                String curAud = (audio != null && !audio.isEmpty()) ? audio : (!subDubNow().isEmpty() ? subDubNow() : "Audio");
+                String pillLbl = curAud + " (" + totalDubs + ")  ▼";
+                updatePill(pPillAudio, true, R.drawable.ic_p_language, pillLbl, Home.GREEN, 0xFF1C2925);
+                GradientDrawable abg = Home.rounded(0xFF182A24, dp(20));
+                abg.setStroke(dp(1), Home.GREEN);
+                pPillAudio.setBackground(abg);
+            } else {
+                pPillAudio.setVisibility(View.GONE);
+            }
+        }
 
         boolean hasTitleId = detailInfo != null && detailInfo.id != null && !detailInfo.id.isEmpty();
         boolean inList = hasTitleId && Catalog.isMine(detailInfo.id);
@@ -3421,17 +3522,10 @@ public class PlayerActivity extends Activity {
         updatePill(pPillDownload, canDownload(), R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B);
         updatePill(pPillQuality, chipQuality != null && chipQuality.getVisibility() == View.VISIBLE, R.drawable.ic_p_quality,
             quality == null || quality.isEmpty() ? "Quality" : quality, Color.WHITE, 0xFF211D2B);
-        updatePill(pPillAudio, chipAudio != null && chipAudio.getVisibility() == View.VISIBLE, R.drawable.ic_p_language,
-            audio == null || audio.isEmpty() ? "Audio" : audio, Color.WHITE, 0xFF211D2B);
-        updatePill(pPillDub, chipDub != null && chipDub.getVisibility() == View.VISIBLE, R.drawable.ic_p_language,
-            subDubNow().isEmpty() ? "Sub / Dub" : subDubNow(), Color.WHITE, 0xFF211D2B);
         updatePill(pPillSubs, chipSubs != null && chipSubs.getVisibility() == View.VISIBLE, R.drawable.ic_p_subs,
             subs == null || subs.isEmpty() ? "Subtitles" : ("CC " + subs), subs != null ? Home.GREEN : Color.WHITE, 0xFF211D2B);
-        updatePill(pPillServers, chipServers != null && chipServers.getVisibility() == View.VISIBLE, R.drawable.ic_p_servers,
-            server == null || server.isEmpty() ? "Servers" : server, Color.WHITE, 0xFF211D2B);
 
         renderPortraitServers();
-        renderPortraitSiteServers();
         renderPortraitEpisodes();
     }
 
@@ -3692,207 +3786,127 @@ public class PlayerActivity extends Activity {
         pCastHolder.addView(HannuTmdb.buildCastStrip(this, tmdbDetails.cast, true));
     }
 
-    /** Active site's quick sub-servers (e.g. Edge, Prism, Comet, Flux...) from WebActivity OR StreamPreloader! */
+    /** EXACT Flutter-Style "All Servers" card showing ALL 14 GhostFlix servers directly (Direct, Nflix, Premium, Mega, Alpha, Orion, VidRift, VidStuck, VidQueen, Vidly, Hindi, Cinezo, Hindi 2, Flix)! */
     void renderPortraitServers() {
-        if (pServersHolder == null) return;
+        if (pServersHolder == null || getIntent().hasExtra("mime")) return;
         pServersHolder.removeAllViews();
-        Map<String, String[]> srvMap = activePageServers();
-        if (srvMap == null || srvMap.isEmpty()) return;
 
         TextView hint = new TextView(this);
-        hint.setText("Quick Source Streams:");
+        hint.setText("If current server is not working, try a different one:");
         hint.setTextColor(Home.MUTED);
         hint.setTextSize(12.5f);
         hint.setTypeface(null, android.graphics.Typeface.ITALIC);
-        hint.setPadding(dp(2), dp(6), 0, dp(6));
+        hint.setPadding(dp(2), dp(6), 0, dp(8));
         pServersHolder.addView(hint);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(10), dp(12), dp(12));
-        GradientDrawable cbg = Home.rounded(0xFF15121C, dp(14));
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        GradientDrawable cbg = Home.rounded(0xCC15121C, dp(14));
         cbg.setStroke(dp(1), 0x1FFFFFFF);
         card.setBackground(cbg);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-        clp.bottomMargin = dp(12);
+        clp.bottomMargin = dp(16);
+
+        // Header row: Green Verified Shield + "All Servers (14)"
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(0, 0, 0, dp(12));
+        ImageView sic = new ImageView(this);
+        sic.setImageResource(R.drawable.ic_shield_check);
+        sic.setColorFilter(Home.GREEN);
+        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(dp(19), dp(19));
+        silp.rightMargin = dp(8);
+        hdr.addView(sic, silp);
+
+        TextView st = new TextView(this);
+        st.setText("All Servers (" + Sites.GHOST_SERVERS.length + ")");
+        st.setTextColor(Color.WHITE);
+        st.setTextSize(14.5f);
+        st.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        hdr.addView(st, new LinearLayout.LayoutParams(0, -2, 1));
+        card.addView(hdr);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
+        String curKey = activeGhostServerKey == null ? "" : activeGhostServerKey;
+        View[] activePillRef = {null};
 
-        for (Map.Entry<String, String[]> e : srvMap.entrySet()) {
-            String key = e.getKey();
-            String label = e.getValue()[0];
-            boolean active = !e.getValue()[1].isEmpty();
+        for (Sites.GhostServer gs : Sites.GHOST_SERVERS) {
+            boolean active = gs.key.equalsIgnoreCase(curKey);
             TextView pill = new TextView(this);
-            pill.setText(label);
+            pill.setText(gs.name);
             pill.setTextColor(active ? Color.BLACK : Color.WHITE);
             pill.setTextSize(13);
             pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            pill.setPadding(dp(16), dp(8), dp(16), dp(8));
+            pill.setPadding(dp(16), dp(9), dp(16), dp(9));
             pill.setBackground(Home.rounded(active ? Color.WHITE : 0xFF282431, dp(20)));
-            pill.setOnClickListener(v -> triggerPageOption(key, "s", label));
+            pill.setOnClickListener(v -> switchToGhostServer(gs.key, gs.name));
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
             plp.rightMargin = dp(8);
             row.addView(pill, plp);
+            if (active) activePillRef[0] = pill;
         }
         hs.addView(row);
+        if (activePillRef[0] != null) {
+            View ap = activePillRef[0];
+            hs.post(() -> hs.smoothScrollTo(Math.max(0, ap.getLeft() - dp(24)), 0));
+        }
         card.addView(hs);
         pServersHolder.addView(card, clp);
     }
 
-    /** Direct 1-to-1 link to TitleActivity.serverOptions() so Server 1..30 inside Player ALWAYS match outside! */
+    /** GhostFlix-only single source list (all 14 servers render inside the Flutter-style All Servers card above!). */
     List<Sites.Site> siteServerOptions() {
-        boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime);
-        boolean isSeries = (tmdbDetails != null && tmdbDetails.isSeries) || (detailInfo != null && detailInfo.series()) || getIntent().getBooleanExtra("series", false);
-        return TitleActivity.serverOptions(isSeries, isAnime);
+        return java.util.Collections.singletonList(Sites.ghostflix());
     }
 
-    /** Renders ALL 30 HANNUTV Servers (Server 1 .. Server 30) directly inside Player UI so user can switch in 1 tap! */
+    /** External 30-site grid disabled in GhostFlix-only mode (keeps clean Flutter player UI!). */
     void renderPortraitSiteServers() {
-        if (pSiteServersHolder == null || getIntent().hasExtra("mime")) return;
-        pSiteServersHolder.removeAllViews();
-        List<Sites.Site> sites = siteServerOptions();
-        if (sites.isEmpty()) return;
-
-        String activeUrl = getIntent().getStringExtra("siteUrl");
-        if (activeUrl == null) activeUrl = "";
-
-        TextView hint = new TextView(this);
-        hint.setText("If current server is not working, switch server here:");
-        hint.setTextColor(Home.MUTED);
-        hint.setTextSize(12.5f);
-        hint.setTypeface(null, android.graphics.Typeface.ITALIC);
-        hint.setPadding(dp(2), dp(4), 0, dp(8));
-        pSiteServersHolder.addView(hint);
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(12), dp(12), dp(12), dp(12));
-        GradientDrawable bbg = Home.rounded(0xCC15121C, dp(14));
-        bbg.setStroke(dp(1), 0x1FFFFFFF);
-        box.setBackground(bbg);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
-        blp.bottomMargin = dp(14);
-
-        LinearLayout sh = new LinearLayout(this);
-        sh.setGravity(Gravity.CENTER_VERTICAL);
-        sh.setPadding(dp(2), 0, 0, dp(10));
-        ImageView sic = new ImageView(this);
-        sic.setImageResource(R.drawable.ic_shield_check);
-        sic.setColorFilter(Home.GREEN);
-        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(dp(18), dp(18));
-        silp.rightMargin = dp(8);
-        sh.addView(sic, silp);
-        TextView st = new TextView(this);
-        st.setText("All Servers (" + sites.size() + ")");
-        st.setTextColor(Color.WHITE);
-        st.setTextSize(14);
-        st.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        sh.addView(st);
-        box.addView(sh);
-
-        // Horizontal compact 2-row grid or scrollable server cards (shows Server 1..30 with real favicons & tags!)
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        LinearLayout cols = new LinearLayout(this);
-        cols.setOrientation(LinearLayout.HORIZONTAL);
-
-        for (int i = 0; i < sites.size(); i += 2) {
-            LinearLayout col = new LinearLayout(this);
-            col.setOrientation(LinearLayout.VERTICAL);
-            for (int r = 0; r < 2 && (i + r) < sites.size(); r++) {
-                int num = i + r + 1;
-                Sites.Site s = sites.get(i + r);
-                boolean active = !activeUrl.isEmpty() && Sites.same(s.url, activeUrl);
-
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(dp(11), dp(8), dp(11), dp(8));
-                GradientDrawable cbg = Home.rounded(active ? Home.CARD_HI : Home.CARD, dp(12));
-                if (active) cbg.setStroke(dp(2), Home.ACCENT);
-                card.setBackground(cbg);
-
-                LinearLayout top = new LinearLayout(this);
-                top.setGravity(Gravity.CENTER_VERTICAL);
-                FrameLayout favBox = new FrameLayout(this);
-                favBox.setBackground(Home.rounded(Home.colorFor("Server " + num), dp(6)));
-                TextView numTxt = new TextView(this);
-                numTxt.setText(String.valueOf(num));
-                numTxt.setTextColor(0xDDFFFFFF);
-                numTxt.setTextSize(11);
-                numTxt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                numTxt.setGravity(Gravity.CENTER);
-                favBox.addView(numTxt, new FrameLayout.LayoutParams(-1, -1));
-                ImageView favImg = new ImageView(this);
-                String host = String.valueOf(Uri.parse(s.url).getHost());
-                favBox.addView(favImg, new FrameLayout.LayoutParams(-1, -1));
-                HannuTmdb.loadInto(favImg, numTxt, "https://www.google.com/s2/favicons?domain=" + host + "&sz=64", dp(24));
-                LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dp(22), dp(22));
-                flp.rightMargin = dp(8);
-                top.addView(favBox, flp);
-
-                TextView nm = new TextView(this);
-                nm.setText("Server " + num);
-                nm.setTextColor(active ? Home.ACCENT : Color.WHITE);
-                nm.setTextSize(13.5f);
-                nm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                nm.setSingleLine();
-                top.addView(nm);
-                card.addView(top);
-
-                TextView tags = new TextView(this);
-                tags.setText(Home.cleanServerTags(s.tags));
-                tags.setTextColor(Home.MUTED);
-                tags.setTextSize(10.5f);
-                tags.setSingleLine();
-                tags.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                tags.setPadding(0, dp(3), 0, 0);
-                card.addView(tags);
-
-                card.setOnClickListener(v -> switchToSiteServer(s, num));
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(158), -2);
-                clp.rightMargin = dp(8);
-                if (r == 0) clp.bottomMargin = dp(8);
-                col.addView(card, clp);
-            }
-            cols.addView(col);
+        if (pSiteServersHolder != null) {
+            pSiteServersHolder.removeAllViews();
+            pSiteServersHolder.setVisibility(View.GONE);
         }
-        hs.addView(cols);
-        box.addView(hs);
-        pSiteServersHolder.addView(box, blp);
     }
 
+    /** Cycles to the next GhostFlix server (Direct -> Nflix -> Premium -> Mega -> Alpha -> Orion -> VidRift -> ... -> Flix)! */
     void tryNextSiteServer() {
-        List<Sites.Site> sites = siteServerOptions();
-        if (sites.isEmpty()) { finish(); return; }
-        String activeUrl = String.valueOf(getIntent().getStringExtra("siteUrl"));
-        int idx = 0;
-        for (int i = 0; i < sites.size(); i++) {
-            if (Sites.same(sites.get(i).url, activeUrl)) { idx = (i + 1) % sites.size(); break; }
-        }
-        switchToSiteServer(sites.get(idx), idx + 1);
+        int curIdx = Sites.ghostServerIndex(activeGhostServerKey);
+        Sites.GhostServer nxt = Sites.GHOST_SERVERS[(curIdx + 1) % Sites.GHOST_SERVERS.length];
+        switchToGhostServer(nxt.key, nxt.name);
     }
 
     void switchToSiteServer(Sites.Site s, int serverNum) {
-        if (s == null || isFinishing()) return;
-        boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime);
-        // Manual switch applies to current title only; next movie always starts fresh from Server 1!
+        switchToGhostServer(activeGhostServerKey, Sites.ghostServerName(activeGhostServerKey));
+    }
+
+    /** Switches directly to ANY GhostFlix server URL (https://ghostflix.st/play?id={tmdb}&type={movie|tv}&server={key}) in-place! */
+    void switchToGhostServer(String ghostKey, String ghostName) {
+        if (isFinishing()) return;
+        String key = ghostKey == null ? "" : ghostKey.trim();
+        String name = (ghostName == null || ghostName.trim().isEmpty()) ? Sites.ghostServerName(key) : ghostName.trim();
+
         if (player != null && !serverFailedMode) {
             carryMs = player.getCurrentPosition();
             carryAt = SystemClock.elapsedRealtime();
             try { player.pause(); } catch (Throwable ignored) { }
         }
-        // Cleanly close any background WebActivity so it can NEVER spawn a second player!
         if (WebActivity.active != null) {
             try { WebActivity.active.playerLaunched = true; WebActivity.active.finish(); } catch (Throwable ignored) { }
         }
 
+        activeGhostServerKey = key;
+        getIntent().putExtra("site", "GhostFlix");
+        getIntent().putExtra("siteUrl", Sites.GHOSTFLIX_URL);
+        getIntent().putExtra("ghostServer", key);
+
         Intent meta = new Intent(getIntent());
         meta.removeExtra("url");
         meta.removeExtra("pageUrl");
-        meta.putExtra("site", s.name);
-        meta.putExtra("siteUrl", s.url);
+        meta.putExtra("site", "GhostFlix");
+        meta.putExtra("siteUrl", Sites.GHOSTFLIX_URL);
+        meta.putExtra("ghostServer", key);
         if (detailInfo != null) {
             if (detailInfo.id != null && !detailInfo.id.isEmpty() && !"null".equals(detailInfo.id)) meta.putExtra("imdb", detailInfo.id);
             if (detailInfo.name != null && !detailInfo.name.isEmpty()) meta.putExtra("name", detailInfo.name);
@@ -3911,19 +3925,15 @@ public class PlayerActivity extends Activity {
         int[] pe = pageEpisode();
         if (pe != null) { meta.putExtra("season", pe[0]); meta.putExtra("episode", pe[1]); }
 
-        // Highlight active server & clear previous server's stale Quick Source Streams immediately!
-        getIntent().putExtra("site", s.name);
-        getIntent().putExtra("siteUrl", s.url);
-        if (pServersHolder != null) pServersHolder.removeAllViews();
-        renderPortraitSiteServers();
-        showPreloadWaitOverlay("Switching to Server " + serverNum + "...");
+        showPreloadWaitOverlay("Switching to " + name + "...");
+        renderPortraitServers();
 
         StreamPreloader.attachHost(preloaderHost);
         StreamPreloader.setStatusListener((msg, isReady) -> {
             if (isFinishing() || !waitingPreloadMode) return;
-            if (preloadWaitText != null) preloadWaitText.setText("⚡  " + msg);
+            if (preloadWaitText != null) preloadWaitText.setText("\u26A1  " + msg);
         });
-        StreamPreloader.switchServerDirect(this, meta, s, serverNum, false, new StreamPreloader.ReadyCallback() {
+        StreamPreloader.switchGhostServer(this, meta, key, name, false, new StreamPreloader.ReadyCallback() {
             @Override public void onStreamReady(StreamPreloader.HotResult result) {
                 if (isFinishing()) return;
                 adoptHotResult(result);
@@ -4044,18 +4054,7 @@ public class PlayerActivity extends Activity {
 
         card.setOnClickListener(v -> {
             if (isCur) return;
-            if (WebActivity.active != null) playEpisode(s, n);
-            else {
-                // Re-open on active server for that episode
-                List<Sites.Site> sites = siteServerOptions();
-                if (!sites.isEmpty()) {
-                    String curUrl = String.valueOf(getIntent().getStringExtra("siteUrl"));
-                    int idx = 0;
-                    for (int i = 0; i < sites.size(); i++) if (Sites.same(sites.get(i).url, curUrl)) { idx = i; break; }
-                    getIntent().putExtra("season", s).putExtra("episode", n);
-                    switchToSiteServer(sites.get(idx), idx + 1);
-                }
-            }
+            playEpisode(s, n);
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.rightMargin = dp(10);

@@ -79,13 +79,13 @@ import java.util.Map;
  */
 final class StreamPreloader {
     private static final String TAG = "StreamPreloader";
-    private static final long AUTO_SERVER_TIMEOUT_MS = 9500L;
+    private static final long AUTO_SERVER_TIMEOUT_MS = 10000L;
     private static final long AUTO_SEARCH_TIMEOUT_MS = 12500L;
-    private static final long MANUAL_SERVER_TIMEOUT_MS = 22000L;
+    private static final long MANUAL_SERVER_TIMEOUT_MS = 24000L;
     private static final long MANUAL_SEARCH_TIMEOUT_MS = 26000L;
     private static final long PAGE_CLICK_TIMEOUT_MS = 16000L;
-    private static final long EXO_STALL_TIMEOUT_MS = 8000L;
-    private static final int MAX_AUTO_SERVERS = 10;
+    private static final long EXO_STALL_TIMEOUT_MS = 8500L;
+    private static final int MAX_AUTO_SERVERS = 14;
 
     interface StatusListener {
         void onStatus(String message, boolean ready);
@@ -107,6 +107,8 @@ final class StreamPreloader {
         final String pageUrl;
         final String poster;
         final int serverNumber;
+        final String ghostServerKey;
+        final String ghostServerName;
         final Map<String, String[]> pageServers;
         final Map<String, String[]> pageQualities;
         final Map<String, String[]> pageAudios;
@@ -119,7 +121,7 @@ final class StreamPreloader {
 
         HotResult(String url, boolean dash, String headersJson, ArrayList<String> subs,
                   String siteName, String siteUrl, String pageTitle, String pageUrl, String poster,
-                  int serverNumber,
+                  int serverNumber, String ghostServerKey, String ghostServerName,
                   Map<String, String[]> ps, Map<String, String[]> pq, Map<String, String[]> pa) {
             this.url = url;
             this.dash = dash;
@@ -131,6 +133,8 @@ final class StreamPreloader {
             this.pageUrl = pageUrl;
             this.poster = poster;
             this.serverNumber = serverNumber;
+            this.ghostServerKey = ghostServerKey == null ? "" : ghostServerKey;
+            this.ghostServerName = ghostServerName == null ? "Direct" : ghostServerName;
             this.pageServers = new LinkedHashMap<>(ps);
             this.pageQualities = new LinkedHashMap<>(pq);
             this.pageAudios = new LinkedHashMap<>(pa);
@@ -143,9 +147,14 @@ final class StreamPreloader {
 
     private static Intent baseIntent;
     private static final class TargetServer {
-        final String name, url;
+        final String name, url, ghostKey;
         final int num;
-        TargetServer(String name, String url, int num) { this.name = name; this.url = url; this.num = num; }
+        TargetServer(String name, String url, int num, String ghostKey) {
+            this.name = name;
+            this.url = url;
+            this.num = num;
+            this.ghostKey = ghostKey == null ? "" : ghostKey;
+        }
     }
     private static final List<TargetServer> queue = new ArrayList<>();
     private static int queueIdx = 0;
@@ -167,10 +176,12 @@ final class StreamPreloader {
     private static boolean retriedWarpFlip = false;
     private static boolean curUsingWarp = true;
     private static final Map<String, String[]> pServers = new LinkedHashMap<>(), pQualities = new LinkedHashMap<>(), pAudios = new LinkedHashMap<>();
-    private static int scanGen = 0, listsGen = 0;
+    private static final java.util.Set<String> triedSubKeys = new java.util.HashSet<>();
+    private static int scanGen = 0, serversGen = 0, qualitiesGen = 0;
     private static volatile boolean scanDone = false;
     private static volatile boolean handoffWaiting = false;
     private static Runnable handoffTask;
+    private static Runnable delayedPauseTask;
 
     private static volatile boolean running;
     private static volatile boolean failedAll;
@@ -287,6 +298,33 @@ final class StreamPreloader {
     static Map<String, String[]> liveQualities() { return pQualities; }
     static Map<String, String[]> liveAudios() { return pAudios; }
 
+    /** Returns {key, label} of the next GhostFlix sub-server after the active one (wraps around); null if <= 1 sub-server. */
+    static String[] nextSubServer() {
+        if (pServers.size() < 2) return null;
+        List<String> keys = new ArrayList<>(pServers.keySet());
+        int activeIdx = -1;
+        for (int i = 0; i < keys.size(); i++) {
+            String[] v = pServers.get(keys.get(i));
+            if (v != null && !v[1].isEmpty()) { activeIdx = i; break; }
+        }
+        int nextIdx = (activeIdx + 1) % keys.size();
+        String k = keys.get(nextIdx);
+        String[] v = pServers.get(k);
+        return new String[]{k, v != null ? v[0] : "Server"};
+    }
+
+    /** Picks the next untried GhostFlix sub-server for automatic failover during Ad prewarm or stall. */
+    private static String[] nextUntriedSubServer() {
+        for (Map.Entry<String, String[]> e : pServers.entrySet()) {
+            String k = e.getKey();
+            String[] v = e.getValue();
+            if (v != null && v[1].isEmpty() && !triedSubKeys.contains(k)) {
+                return new String[]{k, v[0]};
+            }
+        }
+        return null;
+    }
+
     static void setPageMenusListener(Runnable r) {
         pageMenusListener = r;
     }
@@ -340,18 +378,24 @@ final class StreamPreloader {
         });
     }
 
-    /** Switches to ANY Site Server (1..30) directly inside PlayerActivity using the EXACT same engine as AnantPlay! */
-    static void switchServerDirect(Context ctx, Intent metaIntent, Sites.Site targetSite, int serverNum, boolean allowAutoFailover, ReadyCallback cb) {
-        if (ctx == null || metaIntent == null || targetSite == null) return;
+    static String activeGhostKey() {
+        return curSite != null ? curSite.ghostKey : Sites.GHOST_SERVERS[0].key;
+    }
+
+    /** Switches directly to ANY of the 14 GhostFlix servers by its exact URL parameter (&server=nflix, vidup, videasy, vidfast, vidcore, vidrift, vidstuck, vidqueen, vidly, screenscape, cinezo, playapi, flix, or Direct)! */
+    static void switchGhostServer(Context ctx, Intent metaIntent, String ghostKey, String ghostName, boolean allowAutoFailover, ReadyCallback cb) {
+        if (ctx == null || metaIntent == null) return;
+        final String key = ghostKey == null ? "" : ghostKey.trim();
+        final String name = (ghostName == null || ghostName.trim().isEmpty()) ? Sites.ghostServerName(key) : ghostName.trim();
         main.post(() -> {
             cancelAllInternal(true, false);
             final int gen = ++sessionGen;
             baseIntent = new Intent(metaIntent);
-            // CRITICAL: Always clear stale URL & pageUrl from previous server so Sites.deeplink() builds the fresh server link!
             baseIntent.removeExtra("url");
             baseIntent.removeExtra("pageUrl");
-            baseIntent.putExtra("site", targetSite.name);
-            baseIntent.putExtra("siteUrl", targetSite.url);
+            baseIntent.putExtra("site", "GhostFlix");
+            baseIntent.putExtra("siteUrl", Sites.GHOSTFLIX_URL);
+            baseIntent.putExtra("ghostServer", key);
             autoFailover = allowAutoFailover;
             readyCallback = cb;
             running = true;
@@ -360,8 +404,21 @@ final class StreamPreloader {
             queue.clear();
             queueIdx = 0;
 
-            startQueueEnsuringDefaults(gen, baseIntent, targetSite, serverNum, false);
+            buildGhostQueue(key, allowAutoFailover);
+            if (queue.isEmpty()) {
+                markAllFailed(gen);
+                return;
+            }
+            emitStatus("Connecting to " + name + "...", false);
+            tryNextServer(gen);
         });
+    }
+
+    /** Kept for compatibility — routes directly to GhostFlix default server. */
+    static void switchServerDirect(Context ctx, Intent metaIntent, Sites.Site targetSite, int serverNum, boolean allowAutoFailover, ReadyCallback cb) {
+        String key = metaIntent != null ? metaIntent.getStringExtra("ghostServer") : "";
+        if (key == null) key = Sites.GHOST_SERVERS[0].key;
+        switchGhostServer(ctx, metaIntent, key, Sites.ghostServerName(key), allowAutoFailover, cb);
     }
 
     /** Clicks an in-page sub-server (Edge, Prism, Comet, Flux...), page quality, or Sub/Dub directly inside the paused WebView! */
@@ -405,6 +462,8 @@ final class StreamPreloader {
                 }
             }
 
+            if (!"q".equals(kind) && !"a".equals(kind)) triedSubKeys.add(key);
+            cancelDelayedPause();
             emitStatus("Switching to " + (label == null || label.isEmpty() ? "stream" : label) + "...", false);
             mountWebViewToActiveHost(headless);
             headless.onResume();
@@ -414,6 +473,15 @@ final class StreamPreloader {
             headless.evaluateJavascript("postMessage({fp:'click',k:" + JSONObject.quote(key)
                 + ",kind:" + JSONObject.quote(kind == null ? "s" : kind)
                 + ",label:" + JSONObject.quote(label == null ? "" : label) + "},'*')", null);
+
+            // CRITICAL: When GhostFlix swaps to a new sub-server iframe inside the SPA, onPageFinished does NOT fire!
+            // Schedule kickPlay after 1.6s so the newly mounted server iframe (Prism/Comet/Flux/Dub) ALWAYS starts playing!
+            final WebView targetWv = headless;
+            final int clickKick = ++kickGen;
+            main.postDelayed(() -> {
+                if (gen != sessionGen || clickKick != kickGen || targetWv != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
+                kickPlay(gen, targetWv);
+            }, 1600L);
 
             serverTimeoutTask = () -> {
                 if (gen != sessionGen || !running || readyResult != null) return;
@@ -431,68 +499,30 @@ final class StreamPreloader {
     }
 
     private static void startQueueEnsuringDefaults(final int gen, final Intent in, final Sites.Site explicitFirst, final int explicitNum, final boolean initialLoadingMsg) {
-        boolean isAnime = in.getBooleanExtra("anime", false);
-        boolean isSeries = in.getBooleanExtra("series", false) || in.getIntExtra("episode", 0) > 0;
-        if (TitleActivity.serverOptions(isSeries, isAnime).isEmpty() || Sources.added(Sources.DEEPLINKS).isEmpty()) {
-            emitStatus("Loading server list...", false);
-            App.io.execute(() -> {
-                try { Sources.migrate(); Sources.ensureDefaults(); } catch (Throwable ignored) { }
-                main.post(() -> {
-                    if (gen != sessionGen) return;
-                    launchBuiltQueue(gen, in, explicitFirst, explicitNum, initialLoadingMsg);
-                });
-            });
-            return;
-        }
-        launchBuiltQueue(gen, in, explicitFirst, explicitNum, initialLoadingMsg);
-    }
-
-    private static void launchBuiltQueue(int gen, Intent in, Sites.Site explicitFirst, int explicitNum, boolean initialLoadingMsg) {
-        buildServerQueue(in, explicitFirst, explicitNum);
+        String startKey = in.getStringExtra("ghostServer");
+        if (startKey == null) startKey = Sites.GHOST_SERVERS[0].key;
+        buildGhostQueue(startKey, autoFailover);
         if (queue.isEmpty()) {
             markAllFailed(gen);
             return;
         }
-        emitStatus((initialLoadingMsg ? "Loading Server " : "Connecting to Server ") + queue.get(0).num + "...", false);
+        emitStatus((initialLoadingMsg ? "Loading " : "Connecting to ") + queue.get(0).name + "...", false);
         tryNextServer(gen);
     }
 
-    private static void buildServerQueue(Intent in, Sites.Site explicitFirst, int explicitNum) {
-        boolean isAnime = in.getBooleanExtra("anime", false);
-        boolean isSeries = in.getBooleanExtra("series", false) || in.getIntExtra("episode", 0) > 0;
-        String wantSiteUrl = explicitFirst != null ? explicitFirst.url : String.valueOf(in.getStringExtra("siteUrl"));
-        if ("null".equals(wantSiteUrl)) wantSiteUrl = "";
+    /** Builds the pure GhostFlix-only queue across ALL 14 exact GhostFlix servers (ZERO other external sites!). */
+    private static void buildGhostQueue(String firstKey, boolean includeFailovers) {
+        queue.clear();
+        String want = firstKey == null ? "" : firstKey.trim();
+        int firstIdx = Sites.ghostServerIndex(want);
+        Sites.GhostServer g0 = Sites.GHOST_SERVERS[firstIdx];
+        queue.add(new TargetServer(g0.name, Sites.GHOSTFLIX_URL, firstIdx + 1, g0.key));
 
-        // Exact unified Server 1..30 list directly from Sites.java + Sources.java via TitleActivity.serverOptions()!
-        List<Sites.Site> all = TitleActivity.serverOptions(isSeries, isAnime);
-
-        boolean forceS1 = explicitFirst == null && in.getBooleanExtra("forceServer1", false);
-        int startIdx = forceS1 ? 0 : -1;
-        if (startIdx < 0 && !wantSiteUrl.isEmpty()) {
-            for (int i = 0; i < all.size(); i++) {
-                if (Sites.same(all.get(i).url, wantSiteUrl)) { startIdx = i; break; }
-            }
-        }
-        if (explicitFirst != null) {
-            queue.add(new TargetServer(explicitFirst.name, explicitFirst.url, explicitNum > 0 ? explicitNum : (startIdx >= 0 ? startIdx + 1 : 1)));
-        } else if (startIdx >= 0 && startIdx < all.size()) {
-            Sites.Site s0 = all.get(startIdx);
-            queue.add(new TargetServer(s0.name, s0.url, startIdx + 1));
-        } else if (!all.isEmpty()) {
-            Sites.Site s0 = all.get(0);
-            queue.add(new TargetServer(s0.name, s0.url, 1));
-        } else if (wantSiteUrl.startsWith("http")) {
-            queue.add(new TargetServer(String.valueOf(in.getStringExtra("site")), wantSiteUrl, 1));
-        }
-
-        if (autoFailover) {
-            for (int i = 0; i < all.size() && queue.size() < MAX_AUTO_SERVERS; i++) {
-                Sites.Site s = all.get(i);
-                boolean exists = false;
-                for (TargetServer q : queue) if (Sites.same(q.url, s.url)) { exists = true; break; }
-                if (!exists) {
-                    queue.add(new TargetServer(s.name, s.url, i + 1));
-                }
+        if (includeFailovers) {
+            for (int i = 0; i < Sites.GHOST_SERVERS.length && queue.size() < MAX_AUTO_SERVERS; i++) {
+                if (i == firstIdx) continue;
+                Sites.GhostServer gs = Sites.GHOST_SERVERS[i];
+                queue.add(new TargetServer(gs.name, Sites.GHOSTFLIX_URL, i + 1, gs.key));
             }
         }
     }
@@ -513,11 +543,14 @@ final class StreamPreloader {
         curServerNum = curSite.num;
         queueIdx++;
 
+        cancelDelayedPause();
         pServers.clear();
         pQualities.clear();
         pAudios.clear();
+        triedSubKeys.clear();
         scanGen = 0;
-        listsGen = 0;
+        serversGen = 0;
+        qualitiesGen = 0;
         scanDone = false;
         curPageUrl = "";
         curPageTitle = "";
@@ -534,8 +567,8 @@ final class StreamPreloader {
         if (ml != null) main.post(ml);
 
         emitStatus(queueIdx == 1
-            ? ("Connecting to Server " + curServerNum + "...")
-            : ("Auto-switching to Server " + curServerNum + "..."), false);
+            ? ("Connecting to " + curSite.name + "...")
+            : ("Auto-switching to " + curSite.name + "..."), false);
 
         final TargetServer site = curSite;
         final Intent in = baseIntent;
@@ -557,88 +590,54 @@ final class StreamPreloader {
 
     private static ResolvedTarget resolveTargetUrl(TargetServer site, Intent in) {
         ResolvedTarget out = new ResolvedTarget();
-        out.url = site.url;
+        out.url = Sites.GHOSTFLIX_URL;
         if (in == null) return out;
 
-        // Only reuse an explicit page URL if it came from Continue Watching on this exact same site (never a raw .m3u8/.mp4!)
-        String origSiteUrl = in.getStringExtra("siteUrl");
-        String origUrl = in.getStringExtra("url");
-        if (origSiteUrl != null && Sites.same(origSiteUrl, site.url)
-            && origUrl != null && origUrl.startsWith("http")
-            && !Sites.same(origUrl, site.url)
-            && WebActivity.sameSite(origUrl, site.url)
-            && !origUrl.toLowerCase(Locale.ROOT).contains(".m3u8")
-            && !origUrl.toLowerCase(Locale.ROOT).contains(".mpd")) {
-            out.url = origUrl;
-            return out;
-        }
-
-        Catalog.Title t = new Catalog.Title();
-        t.id = String.valueOf(in.getStringExtra("imdb"));
-        if ("null".equals(t.id)) t.id = "";
-        t.tmdb = String.valueOf(in.getStringExtra("tmdb"));
-        if ("null".equals(t.tmdb)) t.tmdb = "";
-        t.name = Home.cleanDisplayTitle(in.getStringExtra("name"));
-        if (t.name.isEmpty()) t.name = Home.cleanDisplayTitle(in.getStringExtra("title"));
-        t.year = String.valueOf(in.getStringExtra("year"));
-        if ("null".equals(t.year)) t.year = "";
-        t.anime = in.getBooleanExtra("anime", false);
-        t.type = (in.getBooleanExtra("series", false) || in.getIntExtra("episode", 0) > 0) ? "series" : "movie";
-
-        // Auto-resolve missing TMDB or IMDb ID so EVERY server's Sites.deeplink() works identically to TitleActivity!
-        if (t.tmdb.isEmpty() && (!t.id.isEmpty() || !t.name.isEmpty())) {
-            int tid = HannuTmdb.resolveTmdbId(t.id, "", t.name, t.series());
-            if (tid > 0) {
-                t.tmdb = String.valueOf(tid);
-                in.putExtra("tmdb", t.tmdb);
-            }
-        }
-        if (!t.id.startsWith("tt") && !t.tmdb.isEmpty()) {
-            try {
-                String im = HannuTmdb.fetchImdbId(Integer.parseInt(t.tmdb), t.series());
-                if (im != null && im.startsWith("tt")) {
-                    t.id = im;
-                    in.putExtra("imdb", im);
-                }
-            } catch (Exception ignored) { }
-        }
-
+        String imdb = String.valueOf(in.getStringExtra("imdb"));
+        if ("null".equals(imdb)) imdb = "";
+        String tmdb = String.valueOf(in.getStringExtra("tmdb"));
+        if ("null".equals(tmdb)) tmdb = "";
+        String name = Home.cleanDisplayTitle(in.getStringExtra("name"));
+        if (name.isEmpty()) name = Home.cleanDisplayTitle(in.getStringExtra("title"));
+        boolean isSeries = in.getBooleanExtra("series", false) || in.getIntExtra("episode", 0) > 0;
         int season = in.getIntExtra("season", 0);
         int ep = in.getIntExtra("episode", 0);
-        if (t.series() && ep > 0) {
-            if (season <= 0) season = 1;
-            Map<String, String> v = new HashMap<>();
-            v.put("tmdb", t.tmdb);
-            v.put("imdb", t.id.startsWith("tt") ? t.id : "");
-            v.put("season", String.valueOf(season));
-            v.put("episode", String.valueOf(ep));
-            String audio = App.prefs.getString("siteAudio:" + WebActivity.siteOf(String.valueOf(Uri.parse(site.url).getHost())), "").toLowerCase(Locale.ROOT).contains("dub") ? "dub" : "sub";
-            v.put("audio", audio);
-            String link = null;
-            if (t.anime && Sites.hasLink(site.url, "anime")) {
-                if (t.episodes.isEmpty() && t.id.startsWith("tt")) Catalog.fill(t);
-                v.putAll(Catalog.animeEntry(t, season, ep));
-                link = Sites.link(site.url, "anime", v);
-            }
-            if (link == null) link = Sites.link(site.url, "episode", v);
-            if (link != null) {
-                out.url = link;
-                return out;
-            }
-            // No direct episode URL pattern on this site -> open show page (or search) and press episode inside page!
-            out.epSeason = season;
-            out.epNumber = ep;
-            out.needPressEpisode = true;
+
+        // Extract TMDB ID from a resumed GhostFlix URL if present (e.g. ghostflix.st/play?id=1153576&type=movie...)
+        String origUrl = in.getStringExtra("url");
+        if ((tmdb.isEmpty() || !tmdb.matches("\\d+")) && origUrl != null && origUrl.contains("ghostflix") && origUrl.contains("id=")) {
+            try {
+                Uri ou = Uri.parse(origUrl);
+                String qid = ou.getQueryParameter("id");
+                if (qid != null && qid.matches("\\d+")) {
+                    tmdb = qid;
+                    in.putExtra("tmdb", tmdb);
+                }
+                String qt = ou.getQueryParameter("type");
+                if ("tv".equalsIgnoreCase(qt)) isSeries = true;
+                String qs = ou.getQueryParameter("season"), qe = ou.getQueryParameter("episode");
+                if (qs != null && qs.matches("\\d+") && season <= 0) season = Integer.parseInt(qs);
+                if (qe != null && qe.matches("\\d+") && ep <= 0) ep = Integer.parseInt(qe);
+            } catch (Throwable ignored) { }
         }
 
-        String dl = Sites.deeplink(site.url, t);
-        if (dl != null) {
-            out.url = dl;
-        } else {
-            out.url = site.url;
-            out.needsSearch = !t.name.isEmpty();
+        // Auto-resolve TMDB ID from IMDb ID or title name so GhostFlix URL ALWAYS has the exact numeric TMDB ID!
+        if (tmdb.isEmpty() || !tmdb.matches("\\d+")) {
+            int tid = HannuTmdb.resolveTmdbId(imdb, "", name, isSeries);
+            if (tid > 0) {
+                tmdb = String.valueOf(tid);
+                in.putExtra("tmdb", tmdb);
+            }
         }
-        Log.i(TAG, "Server " + site.num + " (" + site.name + ") -> " + out.url + " (search=" + out.needsSearch + ", tmdb=" + t.tmdb + ", imdb=" + t.id + ")");
+
+        String ghostUrl = Sites.ghostflixPlayUrl(tmdb, isSeries, Math.max(1, season), Math.max(1, ep), site.ghostKey);
+        if (ghostUrl != null) {
+            out.url = ghostUrl;
+        } else {
+            out.url = Sites.GHOSTFLIX_URL;
+            out.needsSearch = !name.isEmpty();
+        }
+        Log.i(TAG, "GhostFlix [" + site.name + " | key=" + site.ghostKey + "] -> " + out.url);
         return out;
     }
 
@@ -664,7 +663,7 @@ final class StreamPreloader {
                 },
                 () -> {
                     if (gen != sessionGen || holdForEpisode || !running) return;
-                    // Give frame.js up to 1200ms (or until scanDone) to report in-page sub-servers/qualities/Sub-Dub!
+                    // Brief 450ms window for frame.js to report in-page quality/audio menus; all 14 GhostFlix servers are already direct URLs!
                     if (scanDone) {
                         onStreamCaptured(gen);
                     } else {
@@ -674,7 +673,7 @@ final class StreamPreloader {
                             handoffWaiting = false;
                             if (gen == sessionGen && running && !holdForEpisode) onStreamCaptured(gen);
                         };
-                        main.postDelayed(handoffTask, 1200L);
+                        main.postDelayed(handoffTask, 450L);
                     }
                 }
             );
@@ -862,7 +861,7 @@ final class StreamPreloader {
                     if (frameHook != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         v.evaluateJavascript(frameHook, null);
                     }
-                    emitStatus("Loading stream on Server " + curServerNum + "...", false);
+                    emitStatus("Loading stream on " + site.name + "...", false);
 
                     String q = pendingQuery;
                     if (q != null && searchTries++ < 4) {
@@ -1090,23 +1089,41 @@ final class StreamPreloader {
         if (origin == null && ref != null && !WebActivity.originOf(ref).equals(WebActivity.originOf(h.url))) origin = WebActivity.originOf(ref);
         if (origin != null) hd.put("Origin", origin);
 
+        String gKey = curSite != null ? curSite.ghostKey : "";
+        String gName = curSite != null ? curSite.name : "Direct";
         HotResult res = new HotResult(
             h.url, h.dash, new JSONObject(hd).toString(), new ArrayList<>(sniffer.subtitles()),
-            curSite != null ? curSite.name : "HANNUTV",
-            curSite != null ? curSite.url : "",
-            curPageTitle, curPageUrl, curPoster, curServerNum,
+            "GhostFlix",
+            Sites.GHOSTFLIX_URL,
+            curPageTitle, curPageUrl, curPoster, curServerNum, gKey, gName,
             pServers, pQualities, pAudios
         );
 
-        // Pause the page's player quietly underneath (just like WebActivity!) so in-page sub-servers/quality/Sub-Dub stay 100% clickable!
-        pauseHeadlessQuietly();
+        for (Map.Entry<String, String[]> e : pServers.entrySet()) {
+            if (e.getValue() != null && !e.getValue()[1].isEmpty()) triedSubKeys.add(e.getKey());
+        }
+        // Keep page's video paused immediately; if GhostFlix server list hasn't finished scanning yet, keep JS awake 1.4s to finish scanning!
+        cancelDelayedPause();
+        if (headless != null) {
+            try {
+                headless.evaluateJavascript("postMessage({fp:'pause',hold:1},'*');document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.muted=true;}catch(e){}});", null);
+            } catch (Throwable ignored) { }
+            if (pServers.isEmpty()) {
+                scanGen++;
+                try { headless.evaluateJavascript("postMessage({fp:'servers',gen:" + scanGen + "},'*')", null); } catch (Throwable ignored) { }
+                delayedPauseTask = () -> { if (gen == sessionGen && !running) pauseHeadlessQuietly(); };
+                main.postDelayed(delayedPauseTask, 1500L);
+            } else {
+                pauseHeadlessQuietly();
+            }
+        }
 
         // If PlayerActivity is ALREADY waiting on screen, hand over immediately (zero delay)!
         if (readyCallback != null) {
             ReadyCallback cb = readyCallback;
             readyCallback = null;
             running = false;
-            emitStatus("Server " + curServerNum + " Ready!", true);
+            emitStatus(gName + " Ready!", true);
             cb.onStreamReady(res);
             return;
         }
@@ -1114,7 +1131,7 @@ final class StreamPreloader {
         // Otherwise we are STILL inside the 15-second Ad -> Pre-Buffer ExoPlayer muted for 1 second then PAUSE!
         readyResult = res;
         running = false;
-        emitStatus("Buffering Server " + curServerNum + "...", false);
+        emitStatus("Buffering " + gName + "...", false);
         prewarmExoPlayer(gen, res);
     }
 
@@ -1212,7 +1229,7 @@ final class StreamPreloader {
                         warmed = true;
                         cancelExoStallTimeout();
                         res.playerReady = true;
-                        emitStatus("Movie Ready! (Server " + res.serverNumber + ")", true);
+                        emitStatus("Movie Ready! (" + res.ghostServerName + ")", true);
                         warmPauseTask = () -> {
                             if (gen != sessionGen || readyResult != res || res.hotPlayer == null) return;
                             try {
@@ -1225,7 +1242,7 @@ final class StreamPreloader {
                 }
                 @Override public void onPlayerError(PlaybackException e) {
                     if (gen != sessionGen || readyResult != res) return;
-                    Log.w(TAG, "Prewarmed stream error on Server " + res.serverNumber + " -> trying next server!");
+                    Log.w(TAG, "Prewarmed stream error -> auto-trying next GhostFlix sub-server!");
                     cancelExoStallTimeout();
                     releaseHotPlayer(res);
                     readyResult = null;
@@ -1242,7 +1259,7 @@ final class StreamPreloader {
             cancelExoStallTimeout();
             exoStallTimeoutTask = () -> {
                 if (gen != sessionGen || readyResult != res || res.playerReady) return;
-                Log.w(TAG, "Server " + res.serverNumber + " stream stalled > " + EXO_STALL_TIMEOUT_MS + "ms -> switching!");
+                Log.w(TAG, "Stream stalled > " + EXO_STALL_TIMEOUT_MS + "ms -> auto-trying next GhostFlix sub-server!");
                 releaseHotPlayer(res);
                 readyResult = null;
                 running = true;
@@ -1251,7 +1268,7 @@ final class StreamPreloader {
             main.postDelayed(exoStallTimeoutTask, EXO_STALL_TIMEOUT_MS);
         } catch (Throwable t) {
             Log.w(TAG, "prewarmExoPlayer skipped: " + t.getMessage());
-            emitStatus("Movie Ready! (Server " + res.serverNumber + ")", true);
+            emitStatus("Movie Ready! (" + res.ghostServerName + ")", true);
         }
     }
 
@@ -1262,6 +1279,7 @@ final class StreamPreloader {
         cancelServerTimeout();
         cancelHandoffWait();
         cancelExoStallTimeout();
+        cancelDelayedPause();
         running = false;
         failedAll = true;
         emitStatus("Server busy — pick another server", false);
@@ -1285,6 +1303,42 @@ final class StreamPreloader {
 
     private static void cancelExoStallTimeout() {
         if (exoStallTimeoutTask != null) { main.removeCallbacks(exoStallTimeoutTask); exoStallTimeoutTask = null; }
+    }
+
+    private static void tryNextSubOrSite(final int gen) {
+        if (gen != sessionGen) return;
+        String[] nxt = nextUntriedSubServer();
+        if (nxt != null && headless != null && sniffer != null) {
+            Log.i(TAG, "Auto-switching to GhostFlix sub-server: " + nxt[1]);
+            triedSubKeys.add(nxt[0]);
+            running = true;
+            for (Map.Entry<String, String[]> e : pServers.entrySet()) {
+                if (e.getValue() != null) e.getValue()[1] = e.getKey().equals(nxt[0]) ? "1" : "";
+            }
+            emitStatus("Auto-switching to " + nxt[1] + "...", false);
+            cancelDelayedPause();
+            mountWebViewToActiveHost(headless);
+            headless.onResume();
+            headless.resumeTimers();
+            sniffer.fresh();
+            headless.evaluateJavascript("postMessage({fp:'release'},'*')", null);
+            headless.evaluateJavascript("postMessage({fp:'click',k:" + JSONObject.quote(nxt[0])
+                + ",kind:'s',label:" + JSONObject.quote(nxt[1]) + "},'*')", null);
+            final WebView wv = headless;
+            final int myKick = ++kickGen;
+            main.postDelayed(() -> {
+                if (gen != sessionGen || myKick != kickGen || wv != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
+                kickPlay(gen, wv);
+            }, 1600L);
+            scheduleTimeout(gen, 11000L);
+            return;
+        }
+        running = true;
+        tryNextServer(gen);
+    }
+
+    private static void cancelDelayedPause() {
+        if (delayedPauseTask != null) { main.removeCallbacks(delayedPauseTask); delayedPauseTask = null; }
     }
 
     private static void cancelServerTimeout() {
@@ -1325,6 +1379,7 @@ final class StreamPreloader {
         cancelServerTimeout();
         cancelHandoffWait();
         cancelExoStallTimeout();
+        cancelDelayedPause();
         if (warmPauseTask != null) { main.removeCallbacks(warmPauseTask); warmPauseTask = null; }
         destroyHeadless();
         if (releaseReady && readyResult != null) {
@@ -1364,16 +1419,26 @@ final class StreamPreloader {
                 main.post(() -> {
                     if (gen != sessionGen) return;
                     try {
-                        if (g < listsGen) return;
-                        if (g > listsGen) { pServers.clear(); pQualities.clear(); listsGen = g; }
+                        boolean hasSrv = false, hasQual = false, hasAud = false;
                         for (int i = 0; i < a.length(); i++) {
-                            if ("a".equals(a.getJSONObject(i).optString("kind"))) { pAudios.clear(); break; }
+                            String knd = a.getJSONObject(i).optString("kind");
+                            if ("q".equals(knd)) hasQual = true;
+                            else if ("a".equals(knd)) hasAud = true;
+                            else hasSrv = true;
                         }
+                        if (hasSrv && g > serversGen) { pServers.clear(); serversGen = g; }
+                        if (hasQual && g > qualitiesGen) { pQualities.clear(); qualitiesGen = g; }
+                        if (hasAud) { pAudios.clear(); }
                         for (int i = 0; i < a.length(); i++) {
                             JSONObject o = a.getJSONObject(i);
                             String kind = o.optString("kind");
-                            ("q".equals(kind) ? pQualities : "a".equals(kind) ? pAudios : pServers)
-                                .put(o.getString("k"), new String[]{o.getString("label"), o.optBoolean("on") ? "1" : ""});
+                            if ("q".equals(kind)) {
+                                if (g >= qualitiesGen) pQualities.put(o.getString("k"), new String[]{o.getString("label"), o.optBoolean("on") ? "1" : ""});
+                            } else if ("a".equals(kind)) {
+                                pAudios.put(o.getString("k"), new String[]{o.getString("label"), o.optBoolean("on") ? "1" : ""});
+                            } else {
+                                if (g >= serversGen) pServers.put(o.getString("k"), new String[]{o.getString("label"), o.optBoolean("on") ? "1" : ""});
+                            }
                         }
                         Runnable ml = pageMenusListener;
                         if (ml != null) ml.run();

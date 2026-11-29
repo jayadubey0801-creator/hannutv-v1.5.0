@@ -662,7 +662,29 @@ public class WebActivity extends Activity {
                 Warp.route(!Warp.bypassed(siteOf(String.valueOf(Uri.parse(siteUrl).getHost()))), () -> {
                     if (isFinishing() || isDestroyed()) return;
                     int sn = getIntent().getIntExtra("season", 0), en = getIntent().getIntExtra("episode", 0);
-                    if (show != null && show.series() && en > 0) openEpisode(Math.max(1, sn), en, url);
+                    boolean isSer = getIntent().getBooleanExtra("series", false) || (show != null && show.series()) || en > 0;
+                    String gKey = getIntent().getStringExtra("ghostServer");
+                    if (gKey == null) gKey = Sites.GHOST_SERVERS[0].key;
+                    if (stealthMode && (url == null || !url.contains("/play?id="))) {
+                        final String wantKey = gKey;
+                        App.io.execute(() -> {
+                            String tid = getIntent().getStringExtra("tmdb");
+                            if (tid == null || tid.isEmpty() || "null".equals(tid)) {
+                                int rId = HannuTmdb.resolveTmdbId(getIntent().getStringExtra("imdb"), "", getIntent().getStringExtra("name"), isSer);
+                                if (rId > 0) tid = String.valueOf(rId);
+                            }
+                            String gUrl = Sites.ghostflixPlayUrl(tid, isSer, Math.max(1, sn), Math.max(1, en), wantKey);
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                pendingQuery = pendingPick = null;
+                                playAfterLoad = true;
+                                web.loadUrl(gUrl != null ? gUrl : Sites.GHOSTFLIX_URL);
+                                web.requestFocus();
+                            });
+                        });
+                        return;
+                    }
+                    if (show != null && show.series() && en > 0 && (url == null || !url.contains("season="))) openEpisode(Math.max(1, sn), en, url);
                     else web.loadUrl(url);
                     web.requestFocus();
                 });
@@ -796,6 +818,7 @@ public class WebActivity extends Activity {
             .putExtra("imdb", in.getStringExtra("imdb")).putExtra("tmdb", in.getStringExtra("tmdb"))
             .putExtra("year", in.getStringExtra("year")).putExtra("anime", in.getBooleanExtra("anime", false))
             .putExtra("series", in.getBooleanExtra("series", false))
+            .putExtra("ghostServer", in.getStringExtra("ghostServer"))
             .putExtra("season", in.getIntExtra("season", 0)).putExtra("episode", in.getIntExtra("episode", 0)), REQ_PLAY);
     }
 
@@ -850,20 +873,21 @@ public class WebActivity extends Activity {
         String here = web.getUrl(), hereTitle = String.valueOf(web.getTitle());   // read here: the lookup below runs off the main thread
         String audio = App.prefs.getString("siteAudio:" + siteKey(), "").toLowerCase(java.util.Locale.ROOT).contains("dub") ? "dub" : "sub";
         App.io.execute(() -> {
-            String link = null;
-            if (t != null) {
+            String gKey = getIntent().getStringExtra("ghostServer");
+            String tid = t != null ? t.tmdb : getIntent().getStringExtra("tmdb");
+            if (tid == null || tid.isEmpty() || "null".equals(tid)) {
+                int rId = HannuTmdb.resolveTmdbId(t != null ? t.id : getIntent().getStringExtra("imdb"), "", t != null ? t.name : getIntent().getStringExtra("name"), true);
+                if (rId > 0) tid = String.valueOf(rId);
+            }
+            String link = Sites.ghostflixPlayUrl(tid, true, season, episode, gKey != null ? gKey : Sites.GHOST_SERVERS[0].key);
+            if (link == null && t != null) {
                 Map<String, String> v = new HashMap<>();
                 v.put("tmdb", t.tmdb);
                 v.put("imdb", t.id.startsWith("tt") ? t.id : "");
                 v.put("season", String.valueOf(season));
                 v.put("episode", String.valueOf(episode));
                 v.put("audio", audio);
-                if (t.anime && Sites.hasLink(siteUrl, "anime")) {
-                    if (t.episodes.isEmpty()) Catalog.fill(t);
-                    v.putAll(Catalog.animeEntry(t, season, episode));   // the anime sites' own episode number replaces the season's
-                    link = Sites.link(siteUrl, "anime", v);
-                }
-                if (link == null) link = Sites.link(siteUrl, "episode", v);
+                link = Sites.link(siteUrl, "episode", v);
             }
             // No address from the catalog (a resumed title, or one it does not know as anime): the page's own address with the episode swapped
             if (link == null) link = History.episodeUrl(here, History.episodeNumber(here, hereTitle), episode);

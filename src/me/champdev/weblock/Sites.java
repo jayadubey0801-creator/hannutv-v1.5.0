@@ -19,12 +19,81 @@ import java.util.regex.Pattern;
 /** The streaming sites of the "sites" sources the user added (Settings, Sources), merged, plus the user's own sites. */
 final class Sites {
     static final int ROW_MAX = 14;
+    static final String GHOSTFLIX_BASE = "https://ghostflix.st";
+    static final String GHOSTFLIX_URL = "https://ghostflix.st/";
 
     static final class Site {
         String name, url, tags = "", group = "";   // group = the section of its list it came from
         List<String> tagList = new ArrayList<>();
         final List<String> mirrors = new ArrayList<>();
         boolean pick, index;
+    }
+
+    static final class GhostServer {
+        final String key, name;
+        GhostServer(String key, String name) { this.key = key; this.name = name; }
+    }
+
+    /** ALL 14 exact GhostFlix servers (Direct + Embed dropdown servers) — ZERO other external sites! */
+    static final GhostServer[] GHOST_SERVERS = {
+        new GhostServer("", "Direct"),
+        new GhostServer("nflix", "Nflix"),
+        new GhostServer("vidup", "Premium"),
+        new GhostServer("videasy", "Mega"),
+        new GhostServer("vidfast", "Alpha"),
+        new GhostServer("vidcore", "Orion"),
+        new GhostServer("vidrift", "VidRift"),
+        new GhostServer("vidstuck", "VidStuck"),
+        new GhostServer("vidqueen", "VidQueen"),
+        new GhostServer("vidly", "Vidly"),
+        new GhostServer("screenscape", "Hindi"),
+        new GhostServer("cinezo", "Cinezo"),
+        new GhostServer("playapi", "Hindi 2"),
+        new GhostServer("flix", "Flix")
+    };
+
+    static String ghostServerName(String key) {
+        String k = key == null ? "" : key.trim();
+        for (GhostServer gs : GHOST_SERVERS) {
+            if (gs.key.equalsIgnoreCase(k)) return gs.name;
+        }
+        return k.isEmpty() ? "Direct" : k;
+    }
+
+    static int ghostServerIndex(String key) {
+        String k = key == null ? "" : key.trim();
+        for (int i = 0; i < GHOST_SERVERS.length; i++) {
+            if (GHOST_SERVERS[i].key.equalsIgnoreCase(k)) return i;
+        }
+        return 0;
+    }
+
+    /** Builds the EXACT GhostFlix player URL: https://ghostflix.st/play?id={tmdb}&type={movie|tv}[&season=S&episode=E][&server={key}] */
+    static String ghostflixPlayUrl(String tmdbId, boolean isSeries, int season, int episode, String serverKey) {
+        if (tmdbId == null) return null;
+        String id = tmdbId.trim();
+        if (id.isEmpty() || "null".equalsIgnoreCase(id)) return null;
+        StringBuilder sb = new StringBuilder(GHOSTFLIX_BASE)
+            .append("/play?id=").append(Uri.encode(id))
+            .append("&type=").append(isSeries ? "tv" : "movie");
+        if (isSeries) {
+            sb.append("&season=").append(Math.max(1, season))
+              .append("&episode=").append(Math.max(1, episode));
+        }
+        if (serverKey != null && !serverKey.trim().isEmpty()) {
+            sb.append("&server=").append(Uri.encode(serverKey.trim()));
+        }
+        return sb.toString();
+    }
+
+    /** Single locked primary source for HANNUTV: https://ghostflix.st/ only (no other sites!). */
+    static Site ghostflix() {
+        Site g = new Site();
+        g.name = "GhostFlix";
+        g.url = GHOSTFLIX_URL;
+        g.tags = "1080p · Multi-Dub · All Servers";
+        g.pick = true;
+        return g;
     }
 
     private static org.json.JSONObject deeplinks;

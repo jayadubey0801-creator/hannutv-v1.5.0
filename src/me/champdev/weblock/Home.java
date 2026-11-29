@@ -774,19 +774,7 @@ public class Home extends Activity {
         titleRow(anime, fresh, "series", Catalog.NEW_ANIME, 4);
         titleRow(anime, popular, "series", Catalog.TRENDING_ANIME, 4);
 
-        sourcesNote(Sources.SITES);
-        List<Sites.Site> more = Sites.load().get(Cats.MORE);
-        if (more != null) {
-            col.addView(heading(App.t(R.string.home_more)));
-            siteRow(Cats.MORE, more);
-        }
-
-        Map<String, List<Sites.Site>> langs = Sites.languages();
-        if (!langs.isEmpty()) {
-            col.addView(heading(App.t(R.string.home_other_languages)));
-            LinearLayout row = row();
-            for (Map.Entry<String, List<Sites.Site>> l : langs.entrySet()) row.addView(languageCard(l.getKey(), l.getValue().size()));
-        }
+        // GhostFlix-only mode: no external third-party site rows on Home
     }
 
     FrameLayout heroBox;
@@ -1476,19 +1464,9 @@ public class Home extends Activity {
         if (list.size() > 15) row.addView(moreCard(v -> ListActivity.open(this, name, list)));
     }
 
-    /** Movies, TV and Anime: the sites that carry them, then the native catalog (genre chips, posters, load more). */
+    /** Movies, TV and Anime: clean native OTT catalog (powered directly by GhostFlix with all sub-servers & multi-dub inside Player!). */
     void catalogTab(String type, String category, String fixedGenre) {
-        List<Sites.Site> sites = Sites.load().get(category);
-        sourcesNote(Sources.SITES);
-        if (sites != null) {
-            // One slim line of sites (icon, name and its tags: 4K, Dual Audio...), so the posters start high on the screen
-            cardW = App.tv ? 210 : 150;
-            cardH = App.tv ? 62 : 54;
-            siteRow(category, sites);
-            cardW = App.tv ? 220 : 156;
-            cardH = App.tv ? 92 : 62;
-        }
-        firstCard = null;   // the remote opens on the first poster, not on a site or a language chip (focusContent)
+        firstCard = null;   // the remote opens on the first poster
         if (category.equals(Cats.ANIME)) titleRow(App.t(R.string.home_new_anime), "", "series", Catalog.NEW_ANIME, -1);
         String genre = fixedGenre.isEmpty() ? genres.getOrDefault(tab, firstList()) : fixedGenre;
         if (fixedGenre.isEmpty()) platformRow(type);
