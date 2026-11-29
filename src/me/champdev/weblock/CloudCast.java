@@ -225,6 +225,11 @@ final class CloudCast {
 
     /** Verifies a scanned/entered Cloud TV Code against Firebase and saves it permanently on the phone. */
     static void verifyAndSaveCode(Activity a, String rawCode, String fallbackName, Runnable onSaved) {
+        verifyAndSaveCode(a, rawCode, fallbackName, tv -> { if (onSaved != null) onSaved.run(); });
+    }
+
+    /** Verifies a scanned/entered Cloud TV Code, saves permanently, and delivers the SavedTv (e.g. for instant cast). */
+    static void verifyAndSaveCode(Activity a, String rawCode, String fallbackName, Consumer<SavedTv> onSavedTv) {
         if (a == null || a.isFinishing()) return;
         String code = rawCode == null ? "" : rawCode.trim().toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
         if (code.length() < 4) {
@@ -238,14 +243,14 @@ final class CloudCast {
             if (raw != null && raw.trim().startsWith("{")) {
                 try { name = new JSONObject(raw).optString("name", fallbackName); } catch (Throwable ignored) { }
             }
-            // Save permanently even if TV was briefly offline, preferring live Firebase TV name when available
             final String finalName = (name != null && !name.trim().isEmpty()) ? name.trim()
                 : (fallbackName != null && !fallbackName.trim().isEmpty() ? fallbackName.trim() : "HANNUTV");
             saveTv(code, finalName, "");
+            SavedTv savedTv = new SavedTv(code, finalName, "");
             main.post(() -> {
                 if (a.isFinishing()) return;
-                Toast.makeText(a, "Connected & Saved " + finalName + " (" + code + ") permanently!", Toast.LENGTH_LONG).show();
-                if (onSaved != null) onSaved.run();
+                Toast.makeText(a, "Connected & Saved " + finalName + " (" + code + ") permanently!", Toast.LENGTH_SHORT).show();
+                if (onSavedTv != null) onSavedTv.accept(savedTv);
             });
         });
     }
@@ -500,8 +505,12 @@ final class CloudCast {
         });
     }
 
-    /** Manual remote pairing using the 6-character Cloud TV Code shown in TV Settings. */
+    /** Manual remote pairing using the 6-character Cloud TV Code shown on the TV screen. */
     static void showPairByCodeDialog(Activity a, Runnable onSaved) {
+        showPairByCodeDialog(a, tv -> { if (onSaved != null) onSaved.run(); });
+    }
+
+    static void showPairByCodeDialog(Activity a, Consumer<SavedTv> onSavedTv) {
         if (a == null || a.isFinishing()) return;
         EditText in = new EditText(a);
         in.setHint("Enter 6-character TV Code (e.g. H8K4M2)");
@@ -546,7 +555,7 @@ final class CloudCast {
                         }
                         saveTv(code, tvName, "");
                         Toast.makeText(a, "Saved " + tvName + " (" + code + ") for Cloud TV!", Toast.LENGTH_LONG).show();
-                        if (onSaved != null) onSaved.run();
+                        if (onSavedTv != null) onSavedTv.accept(new SavedTv(code, tvName, ""));
                     });
                 });
             })

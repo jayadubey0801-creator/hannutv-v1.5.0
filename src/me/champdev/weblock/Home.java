@@ -61,6 +61,7 @@ public class Home extends Activity {
     /** TV value on a TV, tighter value on a phone (dp / sp). */
     int u(float tv, float phone) { return dp(App.tv ? tv : phone); }
     float sp(float tv, float phone) { return App.tv ? tv : phone; }
+    boolean tvQrOnly;
     TextView warpChip;
     View firstCard;
     final Runnable warpChanged = this::updateChips;
@@ -75,6 +76,11 @@ public class Home extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (App.tv && getClass() == Home.class) {
+            tvQrOnly = true;
+            buildTvQrOnlyScreen();
+            return;
+        }
         if (GifView.on()) GifView.prefetch();   // the loading cats (Settings, Loading screen), fetched once
         else App.io.execute(() -> {   // cats off: nothing kept, so the folder goes and this is one look from then on
             java.io.File dir = new java.io.File(getFilesDir(), "gif");
@@ -160,6 +166,104 @@ public class Home extends Activity {
 
     static final int REQ_NOTIFY = 4501;
 
+    /** Android TV Launch Screen: Pure Full-Screen HANNUTV QR Receiver (zero clutter, ready for phone scan & cast). */
+    void buildTvQrOnlyScreen() {
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        CloudCast.startTv(this);
+        CloudCast.forceRegisterTvNow(this);
+        Update.checkAndShow(this);
+        HannuConfig.fetchAsync(() -> HannuConfig.checkMaintenance(this));
+
+        String code = CloudCast.tvId();
+        String tvName = "HANNUTV";
+        try {
+            String n = Cast.tvName(this);
+            if (n != null && !n.trim().isEmpty()) tvName = n.trim();
+        } catch (Throwable ignored) { }
+        String shortName = tvName.length() > 22 ? tvName.substring(0, 22).trim() : tvName;
+        String payload = "HANNUTV:" + code + "|" + shortName;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF1A1124, BG, 0xFF09070D}));
+        root.setPadding(dp(32), dp(24), dp(32), dp(24));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setGravity(Gravity.CENTER);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_logo);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        llp.rightMargin = dp(12);
+        hdr.addView(logo, llp);
+        hdr.addView(brand(30));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-2, -2);
+        hlp.bottomMargin = dp(18);
+        root.addView(hdr, hlp);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER);
+        card.setPadding(dp(34), dp(28), dp(34), dp(28));
+        GradientDrawable cardBg = rounded(CARD, dp(22));
+        cardBg.setStroke(dp(1), 0x26FFFFFF);
+        card.setBackground(cardBg);
+
+        int qrSize = dp(230);
+        android.graphics.Bitmap qr = TvLinkHelper.makeQrBitmap(payload, qrSize);
+        if (qr != null) {
+            LinearLayout qrWrap = new LinearLayout(this);
+            qrWrap.setGravity(Gravity.CENTER);
+            qrWrap.setPadding(dp(12), dp(12), dp(12), dp(12));
+            qrWrap.setBackground(rounded(Color.WHITE, dp(16)));
+            ImageView qrView = new ImageView(this);
+            qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            qrView.setImageBitmap(qr);
+            qrWrap.addView(qrView, new LinearLayout.LayoutParams(qrSize, qrSize));
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(-2, -2);
+            qlp.rightMargin = dp(34);
+            card.addView(qrWrap, qlp);
+        }
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView scanTitle = text("Scan QR to Play on TV", 24, TEXT, true);
+        info.addView(scanTitle);
+
+        TextView steps = text(
+            "1. Open HANNUTV on your phone\n"
+            + "2. Play any movie, show or live TV\n"
+            + "3. Tap Connect TV and scan this QR code",
+            15, MUTED, false);
+        steps.setLineSpacing(dp(4), 1.0f);
+        steps.setPadding(0, dp(12), 0, dp(18));
+        info.addView(steps);
+
+        TextView codeLbl = text("TV CODE  ·  " + tvName, 12, MUTED, true);
+        info.addView(codeLbl);
+
+        TextView codeVal = text(code, 38, GREEN, true);
+        codeVal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        codeVal.setLetterSpacing(0.18f);
+        codeVal.setPadding(0, dp(2), 0, dp(14));
+        info.addView(codeVal);
+
+        TextView readyPill = text("●  Ready · Waiting for your phone", 13, GREEN, true);
+        readyPill.setPadding(dp(14), dp(7), dp(14), dp(7));
+        readyPill.setBackground(rounded(0x1F6EE7A0, dp(20)));
+        info.addView(readyPill, new LinearLayout.LayoutParams(-2, -2));
+
+        card.addView(info);
+        root.addView(card, new LinearLayout.LayoutParams(-2, -2));
+
+        setContentView(root);
+    }
+
     void hannuStart(Bundle state) {
         HannuNotifs.ensureChannel(this);
         HannuNotifs.fromIntent(this, getIntent());
@@ -176,6 +280,7 @@ public class Home extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (tvQrOnly) { CloudCast.forceRegisterTvNow(this); return; }
         if (WebActivity.active == null) AdWebHelper.runDirectFast(() -> AdActivity.preload(this));
         if (getClass() == Home.class) {
             HannuNotifs.importTray(this);
@@ -206,6 +311,7 @@ public class Home extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        if (tvQrOnly) return;
         col.removeCallbacks(heroTick);   // the picture stops changing while another screen is up (onResume draws Home again)
         View f = getCurrentFocus();
         focusKey = null;
@@ -339,6 +445,7 @@ public class Home extends Activity {
     View railView;
 
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (tvQrOnly) return super.dispatchKeyEvent(e);
         if (holdBack(this, e)) return true;
         // TV: Up and Down stay where they are, in the page or in the rail. (Android picks the nearest button anywhere on screen,
         // so Down at the end of a page jumped into the rail.) Left and Right cross between the two.
@@ -425,6 +532,7 @@ public class Home extends Activity {
 
     /** Draws the selected tab. Subclasses (search, category, title) replace this whole method. */
     void build() {
+        if (tvQrOnly) return;
         col.removeAllViews();
         firstCard = null;
         nextPage = null;
@@ -1049,6 +1157,7 @@ public class Home extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (tvQrOnly) { super.onBackPressed(); return; }
         if (tabs() && tab != 0) selectTab(0);
         else super.onBackPressed();
     }
@@ -1536,6 +1645,7 @@ public class Home extends Activity {
      */
     @Override public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
+        if (tvQrOnly) return;
         if (builtW != 0 && col != null && getResources().getDisplayMetrics().widthPixels != builtW) build();
     }
 
@@ -2684,6 +2794,7 @@ public class Home extends Activity {
 
     /** Refreshes the WARP and ad block state shown on the Home chips and in Settings (whichever is on screen). */
     void updateChips() {
+        if (tvQrOnly) return;
         // Icon and text share one colour: green = working, amber = starting, red = failed, grey = off
         String label, word;   // the chip's "WARP on" and Settings' "On"
         int color, icon = R.drawable.ic_shield;

@@ -249,7 +249,21 @@ final class TvLinkHelper {
      * via safe reflection so it compiles with zero hard dependencies and works immediately once
      * play-services-code-scanner is included in app/build.gradle.
      */
+    /** Player Connect TV: Opens camera directly, scans TV QR, saves permanently AND plays the current show immediately! */
+    static void scanAndPlayOnTv(PlayerActivity a) {
+        if (a == null || a.isFinishing()) return;
+        startCameraQrScan(a, savedTv -> {
+            if (!a.isFinishing() && savedTv != null) {
+                a.castToCloud(savedTv);
+            }
+        });
+    }
+
     static void startCameraQrScan(Activity a, Runnable onUpdated) {
+        startCameraQrScan(a, tv -> { if (onUpdated != null) onUpdated.run(); });
+    }
+
+    static void startCameraQrScan(Activity a, java.util.function.Consumer<CloudCast.SavedTv> onSavedTv) {
         if (a == null || a.isFinishing()) return;
         try {
             Class<?> builderCls = Class.forName("com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions$Builder");
@@ -275,7 +289,7 @@ final class TvLinkHelper {
                 if ("onSuccess".equals(method.getName()) && args != null && args.length > 0 && args[0] != null) {
                     try {
                         String raw = (String) getRawValue.invoke(args[0]);
-                        App.main.post(() -> handleScannedPayload(a, raw, onUpdated));
+                        App.main.post(() -> handleScannedPayload(a, raw, onSavedTv));
                     } catch (Throwable ignored) { }
                 }
                 return null;
@@ -285,8 +299,8 @@ final class TvLinkHelper {
                 if ("onFailure".equals(method.getName())) {
                     App.main.post(() -> {
                         if (a.isFinishing()) return;
-                        Toast.makeText(a, "Camera QR scanner unavailable on this device. Enter TV code manually.", Toast.LENGTH_LONG).show();
-                        CloudCast.showPairByCodeDialog(a, onUpdated);
+                        Toast.makeText(a, "Camera QR scanner unavailable. Enter TV code shown on your TV.", Toast.LENGTH_LONG).show();
+                        CloudCast.showPairByCodeDialog(a, onSavedTv);
                     });
                 }
                 return null;
@@ -295,12 +309,12 @@ final class TvLinkHelper {
             taskCls.getMethod("addOnSuccessListener", onSuccCls).invoke(task, onSuccess);
             taskCls.getMethod("addOnFailureListener", onFailCls).invoke(task, onFailure);
         } catch (Throwable t) {
-            Toast.makeText(a, "Enter your 6-character Cloud TV Code.", Toast.LENGTH_SHORT).show();
-            CloudCast.showPairByCodeDialog(a, onUpdated);
+            Toast.makeText(a, "Enter the 6-character Code shown on your TV.", Toast.LENGTH_SHORT).show();
+            CloudCast.showPairByCodeDialog(a, onSavedTv);
         }
     }
 
-    private static void handleScannedPayload(Activity a, String raw, Runnable onUpdated) {
+    private static void handleScannedPayload(Activity a, String raw, java.util.function.Consumer<CloudCast.SavedTv> onSavedTv) {
         if (raw == null || raw.trim().isEmpty()) {
             Toast.makeText(a, "Invalid QR code", Toast.LENGTH_SHORT).show();
             return;
@@ -323,7 +337,7 @@ final class TvLinkHelper {
             Toast.makeText(a, "Not a valid HANNUTV TV QR code", Toast.LENGTH_LONG).show();
             return;
         }
-        CloudCast.verifyAndSaveCode(a, code, fallbackName, onUpdated);
+        CloudCast.verifyAndSaveCode(a, code, fallbackName, onSavedTv);
     }
 
     // ==================== PURE-JAVA ISO/IEC 18004 QR CODE GENERATOR (V1-V3, EC LEVEL M, ZERO LIBS) ====================

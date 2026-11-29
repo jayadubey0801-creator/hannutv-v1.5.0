@@ -93,6 +93,18 @@ public class PlayerActivity extends Activity {
     LinearLayout chipRow;
     final List<LinearLayout> chips = new ArrayList<>();
     LinearLayout chipCast, chipRotate, chipEpisodes, chipPrev, chipNext, chipDub, chipServers, chipQuality, chipAudio, chipSubs, chipDownload, chipMore;
+    // Flutter-style Mobile Portrait YouTube Layout (below 235dp video box; automatically hidden in Landscape, TV & PiP)
+    LinearLayout outerRoot;
+    FrameLayout videoRoot;
+    android.widget.ScrollView portraitScroll;
+    LinearLayout portraitBody;
+    ImageView portraitFsBtn;
+    TextView pTitleView, pMetaView;
+    LinearLayout pActionRow, pDescHolder, pServersHolder, pEpisodesHolder, pSuggestHolder;
+    LinearLayout pPillConnectTv, pPillWatchlist, pPillDownload, pPillSearch, pPillRotate, pPillQuality, pPillAudio, pPillDub, pPillSubs, pPillServers, pPillMore;
+    Catalog.Title detailInfo;
+    boolean pDescExpanded;
+    int pSelectedSeason = 1;
     Catalog.Title seriesInfo;   // the series playing, with its episodes (for Episodes and Next)
     View panel;                 // the Episodes list, over the video
     boolean shelfOpen;          // the panel is the strip of cards along the bottom (the controls stay on with it)
@@ -398,7 +410,7 @@ public class PlayerActivity extends Activity {
     }
 
     void buildUi() {
-        FrameLayout root = new FrameLayout(this);
+        FrameLayout root = videoRoot = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.setDefaultFocusHighlightEnabled(false);   // a remote key would grey out the whole picture
         surface = new SurfaceView(this);
@@ -409,7 +421,8 @@ public class PlayerActivity extends Activity {
         watermark = new ImageView(this);
         watermark.setImageResource(R.drawable.ic_logo);
         watermark.setAlpha(0.45f);
-        watermark.setClickable(false);
+        watermark.setClickable(!App.tv);
+        if (!App.tv) watermark.setOnClickListener(v -> toggleRotate());
         watermark.setFocusable(false);
         FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP | Gravity.END);
         wlp.setMargins(0, dp(14), dp(16), 0);
@@ -564,6 +577,13 @@ public class PlayerActivity extends Activity {
         timeTotal.setTextSize(14);
         timeTotal.setPadding(dp(10), 0, 0, 0);
         row.addView(timeTotal);
+        portraitFsBtn = new ImageView(this);
+        portraitFsBtn.setImageResource(R.drawable.ic_p_fullscreen);
+        portraitFsBtn.setColorFilter(Color.WHITE);
+        portraitFsBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        portraitFsBtn.setOnClickListener(v -> toggleRotate());
+        portraitFsBtn.setVisibility(View.GONE);
+        row.addView(portraitFsBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
         bar.addView(row);
         // One row of icon buttons: Previous / Next episode, Quality, Audio, Sub / Dub, Episodes, Servers, Subtitles, More (speed,
         // boosts, zoom, from the start), Cast, Full screen. What each is set to shows under the title. Down puts the remote on them.
@@ -586,9 +606,8 @@ public class PlayerActivity extends Activity {
         chipSubs = chip(R.drawable.ic_p_subs, () -> pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_TEXT, App.t(R.string.player_subtitles), true));
         chipDownload = chip(R.drawable.ic_download, this::confirmDownload);
         chipMore = chip(R.drawable.ic_p_tune, this::more);
-        chipCast = chip(R.drawable.ic_tv, () -> { if (casting != null) openRemote(); else pickTv(); });
-        chipRotate = chip(R.drawable.ic_p_fullscreen, () -> setRequestedOrientation(landscape()
-            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE));
+        chipCast = chip(R.drawable.ic_tv, this::connectTvAction);
+        chipRotate = chip(R.drawable.ic_p_fullscreen, this::toggleRotate);
         bar.addView(chipRow, new LinearLayout.LayoutParams(-1, -2));
         overlay.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         controls = overlay;
@@ -657,21 +676,32 @@ public class PlayerActivity extends Activity {
             cutTop = t;
             cutRight = r;
             debug.setPadding(dp(8), dp(10) + t, dp(8) + r, dp(10) + bt);   // clear of a camera cutout and the bottom edge
-            int pad2 = dp(16);
-            topBar.setPadding(dp(4) + l, dp(10) + t, pad2 + r, dp(26));
-            bottomBar.setPadding(pad2 + l, dp(30), pad2 + r, dp(10) + bt);
+            boolean port = isPortraitShell();
+            int pad2 = dp(port ? 10 : 16);
+            topBar.setPadding(dp(4) + (port ? 0 : l), dp(port ? 4 : 10) + (port ? 0 : t), pad2 + (port ? 0 : r), dp(port ? 10 : 26));
+            bottomBar.setPadding(pad2 + (port ? 0 : l), dp(port ? 12 : 30), pad2 + (port ? 0 : r), dp(port ? 4 : 10) + (port ? 0 : bt));
             if (watermark != null) {
                 FrameLayout.LayoutParams wlp2 = (FrameLayout.LayoutParams) watermark.getLayoutParams();
-                wlp2.setMargins(0, dp(14) + t, dp(16) + r, 0);
+                wlp2.setMargins(0, dp(port ? 8 : 14) + (port ? 0 : t), dp(port ? 10 : 16) + (port ? 0 : r), 0);
                 watermark.setLayoutParams(wlp2);
             }
             return in;
         });
         root.setOnClickListener(v -> { if (panel != null) closePanel(); else if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(); });
         root.setOnTouchListener(this::swipe);
-        setContentView(root);
-        root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+
+        outerRoot = new LinearLayout(this);
+        outerRoot.setOrientation(LinearLayout.VERTICAL);
+        outerRoot.setBackgroundColor(Color.BLACK);
+        outerRoot.addView(root, new LinearLayout.LayoutParams(-1, -1));
+
+        if (!App.tv) {
+            buildPortraitDetailsUi();
+            outerRoot.addView(portraitScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+
+        setContentView(outerRoot);
+        applyPlayerLayoutMode();
     }
 
     // ---- swipe: up/down on the left half = brightness, on the right half = volume ----
@@ -1046,6 +1076,7 @@ public class PlayerActivity extends Activity {
         ((ImageView) chipRotate.getChildAt(0)).setImageResource(landscape() ? R.drawable.ic_p_fullscreen_exit : R.drawable.ic_p_fullscreen);
         show(chipRotate, !App.tv, App.t(landscape() ? R.string.player_portrait : R.string.player_full_screen));
         fitChips();
+        refreshPortraitPills(q, audio > 1 ? audioNow : "", subsOn ? textNow : null, cur, sp, info);
     }
 
     // One compact centred row of icon buttons; on a narrow screen they shrink to fit, never wrapping.
@@ -1273,6 +1304,7 @@ public class PlayerActivity extends Activity {
         player.play();
         episodeLine();
         loadSeries();
+        if (!App.tv) loadPortraitMeta();
         showControls();
         App.main.post(tick);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE), 4 /* RECEIVER_NOT_EXPORTED */);
@@ -1303,10 +1335,12 @@ public class PlayerActivity extends Activity {
     @Override public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
         if (chipRow == null) return;
+        applyPlayerLayoutMode();
         int pad = dp(24);
         chipRow.getLayoutParams().width = getResources().getDisplayMetrics().widthPixels - 2 * pad;
         chipLayoutKey = "";
         refreshChips();
+        fit();
     }
 
     // Fit letterboxes (nothing stretched), Crop covers the screen and cuts what is past its edges (nothing stretched either; black bars inside
@@ -2488,6 +2522,7 @@ public class PlayerActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean in, android.content.res.Configuration c) {
         super.onPictureInPictureModeChanged(in, c);
         inPip = in;
+        applyPlayerLayoutMode();
         if (debug != null) debug.setVisibility(debugOn && !in ? View.VISIBLE : View.GONE);
         if (watermark != null) watermark.setVisibility(!in && controls.getVisibility() != View.VISIBLE ? View.VISIBLE : View.GONE);
         if (in) {
@@ -2556,39 +2591,666 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    // ---- TV Cast (phone): Local Wi-Fi + Anywhere Cloud TV (Mobile Data / Any Country) ----
+    // ---- Rotate & Flutter-Style Mobile Portrait YouTube Shell ----
+
+    boolean isPortraitShell() {
+        return !App.tv && !inPip && !landscape() && portraitScroll != null;
+    }
+
+    void toggleRotate() {
+        setRequestedOrientation(landscape()
+            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    void applyPlayerLayoutMode() {
+        if (outerRoot == null || videoRoot == null) return;
+        boolean port = isPortraitShell();
+        if (port) {
+            getWindow().setStatusBarColor(Color.BLACK);
+            getWindow().setNavigationBarColor(Home.BG);
+            outerRoot.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            outerRoot.setFitsSystemWindows(true);
+            outerRoot.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF231630, Home.BG, Home.BG}));
+            videoRoot.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(235)));
+            if (portraitScroll != null) portraitScroll.setVisibility(View.VISIBLE);
+            if (portraitFsBtn != null) portraitFsBtn.setVisibility(View.VISIBLE);
+            if (chipRow != null) chipRow.setVisibility(View.GONE);
+            if (title != null) title.setVisibility(View.GONE);
+            if (epLine != null) epLine.setVisibility(View.GONE);
+            if (notice != null) {
+                FrameLayout.LayoutParams np = (FrameLayout.LayoutParams) notice.getLayoutParams();
+                np.topMargin = dp(42);
+                notice.setLayoutParams(np);
+            }
+            if (skipBtn != null) {
+                FrameLayout.LayoutParams skp = (FrameLayout.LayoutParams) skipBtn.getLayoutParams();
+                skp.setMargins(0, 0, dp(12), dp(52));
+                skipBtn.setLayoutParams(skp);
+            }
+        } else {
+            outerRoot.setFitsSystemWindows(false);
+            outerRoot.setBackgroundColor(Color.BLACK);
+            videoRoot.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
+            if (portraitScroll != null) portraitScroll.setVisibility(View.GONE);
+            if (portraitFsBtn != null) portraitFsBtn.setVisibility(View.GONE);
+            if (chipRow != null) chipRow.setVisibility(View.VISIBLE);
+            if (title != null) title.setVisibility(View.VISIBLE);
+            if (notice != null) {
+                FrameLayout.LayoutParams np = (FrameLayout.LayoutParams) notice.getLayoutParams();
+                np.topMargin = dp(80);
+                notice.setLayoutParams(np);
+            }
+            if (skipBtn != null) {
+                FrameLayout.LayoutParams skp = (FrameLayout.LayoutParams) skipBtn.getLayoutParams();
+                skp.setMargins(0, 0, dp(24), dp(150));
+                skipBtn.setLayoutParams(skp);
+            }
+            outerRoot.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        videoRoot.requestApplyInsets();
+    }
+
+    void buildPortraitDetailsUi() {
+        portraitScroll = new android.widget.ScrollView(this);
+        portraitScroll.setVerticalScrollBarEnabled(false);
+        portraitScroll.setFillViewport(true);
+
+        portraitBody = new LinearLayout(this);
+        portraitBody.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.setPadding(dp(14), dp(12), dp(14), dp(28));
+        portraitScroll.addView(portraitBody, new FrameLayout.LayoutParams(-1, -2));
+
+        // 1. Movie / Show Title
+        pTitleView = new TextView(this);
+        pTitleView.setText(title != null ? title.getText() : "");
+        pTitleView.setTextColor(Color.WHITE);
+        pTitleView.setTextSize(22);
+        pTitleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        pTitleView.setMaxLines(2);
+        pTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        portraitBody.addView(pTitleView);
+
+        // 2. Meta Row (Rating, Year, Quality, Audio, CC)
+        pMetaView = new TextView(this);
+        pMetaView.setTextColor(0xFFB5AFC2);
+        pMetaView.setTextSize(13);
+        pMetaView.setPadding(0, dp(5), 0, dp(12));
+        portraitBody.addView(pMetaView);
+
+        // 3. Blue-Marked Action Pill Row (Connect TV + Watchlist + Download + Search + Quality + Audio + Sub/Dub + CC + Servers + Rotate + More)
+        HorizontalScrollView actScroll = new HorizontalScrollView(this);
+        actScroll.setHorizontalScrollBarEnabled(false);
+        actScroll.setClipToPadding(false);
+        pActionRow = new LinearLayout(this);
+        pActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        actScroll.addView(pActionRow);
+        LinearLayout.LayoutParams aslp = new LinearLayout.LayoutParams(-1, -2);
+        aslp.bottomMargin = dp(14);
+        portraitBody.addView(actScroll, aslp);
+
+        pPillConnectTv = actionPill(R.drawable.ic_tv, "Connect TV", Color.WHITE, Home.ACCENT, this::connectTvAction);
+        pPillWatchlist = actionPill(R.drawable.ic_add, "Add to Watchlist", Color.WHITE, 0xFF211D2B, this::togglePortraitWatchlist);
+        pPillDownload = actionPill(R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B, this::confirmDownload);
+        pPillSearch = actionPill(R.drawable.ic_search, "Search", Color.WHITE, 0xFF211D2B, () -> startActivity(new Intent(this, SearchActivity.class)));
+        pPillRotate = actionPill(R.drawable.ic_p_fullscreen, "Rotate", Color.WHITE, 0xFF211D2B, this::toggleRotate);
+        pPillQuality = actionPill(R.drawable.ic_p_quality, "Quality", Color.WHITE, 0xFF211D2B, this::pickQuality);
+        pPillAudio = actionPill(R.drawable.ic_p_language, "Audio", Color.WHITE, 0xFF211D2B, () -> { if (player != null) pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO, App.t(R.string.player_audio), false); });
+        pPillDub = actionPill(R.drawable.ic_p_language, "Sub / Dub", Color.WHITE, 0xFF211D2B, this::pickSubDub);
+        pPillSubs = actionPill(R.drawable.ic_p_subs, "Subtitles", Color.WHITE, 0xFF211D2B, () -> { if (player != null) pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_TEXT, App.t(R.string.player_subtitles), true); });
+        pPillServers = actionPill(R.drawable.ic_p_servers, "Servers", Color.WHITE, 0xFF211D2B, this::pickServer);
+        pPillMore = actionPill(R.drawable.ic_p_tune, "More", Color.WHITE, 0xFF211D2B, this::more);
+
+        pActionRow.addView(pPillConnectTv);
+        pActionRow.addView(pPillWatchlist);
+        pActionRow.addView(pPillDownload);
+        pActionRow.addView(pPillSearch);
+        pActionRow.addView(pPillQuality);
+        pActionRow.addView(pPillAudio);
+        pActionRow.addView(pPillDub);
+        pActionRow.addView(pPillSubs);
+        pActionRow.addView(pPillServers);
+        pActionRow.addView(pPillRotate);
+        pActionRow.addView(pPillMore);
+
+        // 4. Expandable Description Card
+        pDescHolder = new LinearLayout(this);
+        pDescHolder.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.addView(pDescHolder);
+
+        // 5. Sponsored Ads Banner (respects live HannuConfig)
+        if (HannuConfig.bannersEnabled()) {
+            TextView adLbl = new TextView(this);
+            adLbl.setText("Sponsored Ads");
+            adLbl.setTextColor(0x88FFFFFF);
+            adLbl.setTextSize(12);
+            adLbl.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            adLbl.setPadding(dp(2), dp(8), 0, dp(2));
+            portraitBody.addView(adLbl);
+            portraitBody.addView(AdsterraBanner.create(this));
+        }
+
+        // 6. All Servers Card (inline server pills like Flutter)
+        pServersHolder = new LinearLayout(this);
+        pServersHolder.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.addView(pServersHolder);
+
+        // 7. Episodes Strip (for Series / Anime)
+        pEpisodesHolder = new LinearLayout(this);
+        pEpisodesHolder.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.addView(pEpisodesHolder);
+
+        // 8. Suggested Movies & Shows ("More Like This")
+        pSuggestHolder = new LinearLayout(this);
+        pSuggestHolder.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.addView(pSuggestHolder);
+
+        renderPortraitServers();
+    }
+
+    LinearLayout actionPill(int iconRes, String label, int tintColor, int bgColor, Runnable onClick) {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(13), dp(9), dp(14), dp(9));
+        pill.setBackground(Home.rounded(bgColor, dp(20)));
+        ImageView ic = new ImageView(this);
+        ic.setImageResource(iconRes);
+        ic.setColorFilter(tintColor);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(17), dp(17));
+        ilp.rightMargin = dp(6);
+        pill.addView(ic, ilp);
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(tintColor);
+        tv.setTextSize(12.5f);
+        tv.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        tv.setSingleLine();
+        pill.addView(tv);
+        pill.setClickable(true);
+        pill.setOnClickListener(v -> onClick.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.rightMargin = dp(8);
+        pill.setLayoutParams(lp);
+        return pill;
+    }
+
+    void updatePill(LinearLayout pill, boolean visible, int iconRes, String label, int tintColor, int bgColor) {
+        if (pill == null) return;
+        pill.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) return;
+        ImageView ic = (ImageView) pill.getChildAt(0);
+        TextView tv = (TextView) pill.getChildAt(1);
+        if (iconRes != 0) ic.setImageResource(iconRes);
+        ic.setColorFilter(tintColor);
+        tv.setText(label);
+        tv.setTextColor(tintColor);
+        pill.setBackground(Home.rounded(bgColor, dp(20)));
+    }
+
+    void refreshPortraitPills(String quality, String audio, String subs, String server, float speed, List<String> infoParts) {
+        if (portraitBody == null) return;
+        if (pTitleView != null && title != null) pTitleView.setText(title.getText());
+
+        List<String> meta = new ArrayList<>();
+        if (detailInfo != null) {
+            if (detailInfo.rating != null && !detailInfo.rating.isEmpty()) meta.add("★ " + detailInfo.rating);
+            if (detailInfo.year != null && !detailInfo.year.isEmpty()) meta.add(detailInfo.year);
+        }
+        if (infoParts != null) meta.addAll(infoParts);
+        if (pMetaView != null) {
+            pMetaView.setText(String.join("  ·  ", meta));
+            pMetaView.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
+        boolean isCasting = casting != null;
+        String tvLabel = isCasting ? ("On " + casting) : "Connect TV";
+        int tvBg = isCasting ? 0xFF15803D : Home.ACCENT;
+        updatePill(pPillConnectTv, true, R.drawable.ic_tv, tvLabel, Color.WHITE, tvBg);
+
+        boolean hasTitleId = detailInfo != null && detailInfo.id != null && !detailInfo.id.isEmpty();
+        boolean inList = hasTitleId && Catalog.isMine(detailInfo.id);
+        updatePill(pPillWatchlist, hasTitleId, inList ? R.drawable.ic_p_check : R.drawable.ic_add,
+            inList ? "In Watchlist" : "Add to Watchlist", inList ? Home.AMBER : Color.WHITE, 0xFF211D2B);
+
+        updatePill(pPillDownload, canDownload(), R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B);
+        updatePill(pPillQuality, chipQuality != null && chipQuality.getVisibility() == View.VISIBLE, R.drawable.ic_p_quality,
+            quality == null || quality.isEmpty() ? "Quality" : quality, Color.WHITE, 0xFF211D2B);
+        updatePill(pPillAudio, chipAudio != null && chipAudio.getVisibility() == View.VISIBLE, R.drawable.ic_p_language,
+            audio == null || audio.isEmpty() ? "Audio" : audio, Color.WHITE, 0xFF211D2B);
+        updatePill(pPillDub, chipDub != null && chipDub.getVisibility() == View.VISIBLE, R.drawable.ic_p_language,
+            subDubNow().isEmpty() ? "Sub / Dub" : subDubNow(), Color.WHITE, 0xFF211D2B);
+        updatePill(pPillSubs, chipSubs != null && chipSubs.getVisibility() == View.VISIBLE, R.drawable.ic_p_subs,
+            subs == null || subs.isEmpty() ? "Subtitles" : ("CC " + subs), subs != null ? Home.GREEN : Color.WHITE, 0xFF211D2B);
+        updatePill(pPillServers, chipServers != null && chipServers.getVisibility() == View.VISIBLE, R.drawable.ic_p_servers,
+            server == null || server.isEmpty() ? "Servers" : server, Color.WHITE, 0xFF211D2B);
+
+        renderPortraitServers();
+        if (seriesInfo != null && !seriesInfo.episodes.isEmpty()) renderPortraitEpisodes();
+    }
+
+    void togglePortraitWatchlist() {
+        if (detailInfo == null || detailInfo.id == null || detailInfo.id.isEmpty()) return;
+        boolean added = Catalog.toggleMine(detailInfo);
+        Toast.makeText(this, added ? "Added to Watchlist" : "Removed from Watchlist", Toast.LENGTH_SHORT).show();
+        refreshChips();
+    }
+
+    void loadPortraitMeta() {
+        WebActivity page = WebActivity.active;
+        Catalog.Title known = seriesInfo != null ? seriesInfo : (page != null ? page.show : null);
+        String imdb = getIntent().getStringExtra("imdb");
+        boolean isSeries = getIntent().getBooleanExtra("series", false) || pageEpisode() != null;
+        String cleanName = title != null ? title.getText().toString() : "";
+
+        App.io.execute(() -> {
+            Catalog.Title t = known;
+            if (t == null && imdb != null && imdb.startsWith("tt")) {
+                t = new Catalog.Title();
+                t.id = imdb;
+                t.type = isSeries ? "series" : "movie";
+                t.name = cleanName;
+            }
+            if (t == null && !cleanName.isEmpty() && !getIntent().hasExtra("mime")) {
+                String foundId = Subs.imdbFor(cleanName.replaceAll("(?i)\b(S\d+\s*E\d+|season \d+|episode \d+)\b.*", "").trim(), isSeries);
+                if (foundId != null && foundId.startsWith("tt")) {
+                    t = new Catalog.Title();
+                    t.id = foundId;
+                    t.type = isSeries ? "series" : "movie";
+                    t.name = cleanName;
+                }
+            }
+            if (t != null && (t.overview == null || t.overview.isEmpty() || (t.series() && t.episodes.isEmpty()))) {
+                try { Catalog.fill(t); } catch (Throwable ignored) { }
+            }
+
+            String suggestType = isSeries ? "series" : "movie";
+            String region = App.region();
+            List<Catalog.Title> sug = Catalog.languages(region).length > 0 ? Catalog.cached(suggestType, "local=" + region) : null;
+            if (sug == null || sug.isEmpty()) sug = Catalog.cached(suggestType, "genre=" + Catalog.NEW);
+            if (sug == null || sug.isEmpty()) sug = Catalog.cached(suggestType, "");
+            if (sug == null || sug.isEmpty()) sug = Catalog.list(suggestType, "");
+
+            final Catalog.Title finalT = t;
+            final List<Catalog.Title> finalSug = sug;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                if (finalT != null) {
+                    detailInfo = finalT;
+                    if (finalT.series() && !finalT.episodes.isEmpty() && seriesInfo == null) seriesInfo = finalT;
+                    int[] pe = pageEpisode();
+                    if (pe != null && pe[0] > 0) pSelectedSeason = pe[0];
+                    renderPortraitDescription();
+                    if (seriesInfo != null && !seriesInfo.episodes.isEmpty()) renderPortraitEpisodes();
+                    refreshChips();
+                }
+                if (finalSug != null && !finalSug.isEmpty()) renderPortraitSuggestions(finalSug);
+            });
+        });
+    }
+
+    void renderPortraitDescription() {
+        if (pDescHolder == null || detailInfo == null) return;
+        pDescHolder.removeAllViews();
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(Home.rounded(Home.CARD, dp(14)));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.bottomMargin = dp(10);
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView hTxt = new TextView(this);
+        hTxt.setText("Description");
+        hTxt.setTextColor(Color.WHITE);
+        hTxt.setTextSize(14);
+        hTxt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        hdr.addView(hTxt, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView arrow = new TextView(this);
+        arrow.setText(pDescExpanded ? "▲" : "▼");
+        arrow.setTextColor(0x88FFFFFF);
+        arrow.setTextSize(11);
+        hdr.addView(arrow);
+        card.addView(hdr);
+
+        List<String> m = new ArrayList<>();
+        if (detailInfo.year != null && !detailInfo.year.isEmpty()) m.add(detailInfo.year);
+        if (detailInfo.runtime != null && !detailInfo.runtime.isEmpty()) m.add(detailInfo.runtime);
+        if (detailInfo.rating != null && !detailInfo.rating.isEmpty()) m.add("★ " + detailInfo.rating);
+        if (!m.isEmpty()) {
+            TextView ml = new TextView(this);
+            ml.setText(String.join("  ·  ", m));
+            ml.setTextColor(Home.MUTED);
+            ml.setTextSize(12);
+            ml.setPadding(0, dp(4), 0, 0);
+            card.addView(ml);
+        }
+
+        if (detailInfo.genres != null && !detailInfo.genres.isEmpty()) {
+            HorizontalScrollView gs = new HorizontalScrollView(this);
+            gs.setHorizontalScrollBarEnabled(false);
+            LinearLayout gRow = new LinearLayout(this);
+            gRow.setPadding(0, dp(8), 0, dp(2));
+            for (String g : detailInfo.genres.split("[,/\u00B7]")) {
+                String clean = g.trim();
+                if (clean.isEmpty()) continue;
+                TextView gp = new TextView(this);
+                gp.setText(clean);
+                gp.setTextColor(0xCCFFFFFF);
+                gp.setTextSize(11);
+                gp.setPadding(dp(10), dp(4), dp(10), dp(4));
+                gp.setBackground(Home.rounded(0x1FFFFFFF, dp(12)));
+                LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-2, -2);
+                glp.rightMargin = dp(6);
+                gRow.addView(gp, glp);
+            }
+            gs.addView(gRow);
+            card.addView(gs);
+        }
+
+        String ov = detailInfo.overview != null ? detailInfo.overview.trim() : "";
+        if (!ov.isEmpty()) {
+            TextView ovTxt = new TextView(this);
+            ovTxt.setText(ov);
+            ovTxt.setTextColor(0xCCFFFFFF);
+            ovTxt.setTextSize(13);
+            ovTxt.setLineSpacing(dp(2), 1.1f);
+            ovTxt.setPadding(0, dp(8), 0, 0);
+            if (!pDescExpanded) {
+                ovTxt.setMaxLines(3);
+                ovTxt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            }
+            card.addView(ovTxt);
+        }
+
+        if (pDescExpanded) {
+            addDescFact(card, "Cast", detailInfo.cast);
+            addDescFact(card, "Director", detailInfo.director);
+            addDescFact(card, "Country", detailInfo.country);
+            addDescFact(card, "Status", detailInfo.status);
+            addDescFact(card, "Awards", detailInfo.awards);
+        }
+
+        TextView moreTxt = new TextView(this);
+        moreTxt.setText(pDescExpanded ? "Show less" : "...more");
+        moreTxt.setTextColor(Color.WHITE);
+        moreTxt.setTextSize(12);
+        moreTxt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        moreTxt.setPadding(0, dp(8), 0, 0);
+        card.addView(moreTxt);
+
+        card.setOnClickListener(v -> {
+            pDescExpanded = !pDescExpanded;
+            renderPortraitDescription();
+        });
+        pDescHolder.addView(card, clp);
+    }
+
+    void addDescFact(LinearLayout box, String label, String val) {
+        if (val == null || val.trim().isEmpty()) return;
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(label + ":  " + val.trim());
+        sb.setSpan(new android.text.style.ForegroundColorSpan(Home.MUTED), 0, label.length() + 1, 0);
+        TextView tv = new TextView(this);
+        tv.setText(sb);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(12);
+        tv.setPadding(0, dp(6), 0, 0);
+        box.addView(tv);
+    }
+
+    void renderPortraitServers() {
+        if (pServersHolder == null) return;
+        pServersHolder.removeAllViews();
+        WebActivity page = WebActivity.active;
+        if (page == null || page.servers == null || page.servers.isEmpty()) return;
+
+        TextView hint = new TextView(this);
+        hint.setText("If current server is not working, try a different one:");
+        hint.setTextColor(Home.MUTED);
+        hint.setTextSize(12.5f);
+        hint.setTypeface(null, android.graphics.Typeface.ITALIC);
+        hint.setPadding(dp(2), dp(6), 0, dp(8));
+        pServersHolder.addView(hint);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(14));
+        GradientDrawable cbg = Home.rounded(0xFF15121C, dp(14));
+        cbg.setStroke(dp(1), 0x1FFFFFFF);
+        card.setBackground(cbg);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.bottomMargin = dp(14);
+
+        LinearLayout sh = new LinearLayout(this);
+        sh.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView sic = new ImageView(this);
+        sic.setImageResource(R.drawable.ic_shield_check);
+        sic.setColorFilter(Home.GREEN);
+        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        silp.rightMargin = dp(8);
+        sh.addView(sic, silp);
+        TextView st = new TextView(this);
+        st.setText("All Servers");
+        st.setTextColor(Color.WHITE);
+        st.setTextSize(14);
+        st.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        sh.addView(st);
+        card.addView(sh);
+
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(0, dp(12), 0, 0);
+
+        for (Map.Entry<String, String[]> e : page.servers.entrySet()) {
+            String key = e.getKey();
+            String label = e.getValue()[0];
+            boolean active = !e.getValue()[1].isEmpty();
+            TextView pill = new TextView(this);
+            pill.setText(label);
+            pill.setTextColor(active ? Color.BLACK : Color.WHITE);
+            pill.setTextSize(13);
+            pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            pill.setPadding(dp(16), dp(8), dp(16), dp(8));
+            pill.setBackground(Home.rounded(active ? Color.WHITE : 0xFF282431, dp(20)));
+            pill.setOnClickListener(v -> {
+                if (player != null) {
+                    carryMs = player.getCurrentPosition();
+                    carryAt = SystemClock.elapsedRealtime();
+                }
+                page.switchServer(key);
+                keepWeb = true;
+                finish();
+            });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+            plp.rightMargin = dp(8);
+            row.addView(pill, plp);
+        }
+        hs.addView(row);
+        card.addView(hs);
+        pServersHolder.addView(card, clp);
+    }
+
+    void renderPortraitEpisodes() {
+        if (pEpisodesHolder == null || seriesInfo == null || seriesInfo.episodes.isEmpty()) return;
+        pEpisodesHolder.removeAllViews();
+
+        int maxSeasons = Catalog.seasons(seriesInfo);
+        if (pSelectedSeason < 1 || pSelectedSeason > maxSeasons) pSelectedSeason = 1;
+        int[] pe = pageEpisode();
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(0, dp(4), 0, dp(10));
+
+        TextView head = new TextView(this);
+        head.setText("Episodes");
+        head.setTextColor(Color.WHITE);
+        head.setTextSize(17);
+        head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        hdr.addView(head, new LinearLayout.LayoutParams(0, -2, 1));
+
+        if (maxSeasons > 1) {
+            TextView sBtn = new TextView(this);
+            sBtn.setText(String.format(Locale.US, "Season %02d  ▼", pSelectedSeason));
+            sBtn.setTextColor(Color.WHITE);
+            sBtn.setTextSize(13);
+            sBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            sBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
+            GradientDrawable sbg = Home.rounded(0xFF1A1721, dp(18));
+            sbg.setStroke(dp(1), 0x44FFFFFF);
+            sBtn.setBackground(sbg);
+            sBtn.setOnClickListener(v -> {
+                String[] names = new String[maxSeasons];
+                for (int s = 1; s <= maxSeasons; s++) names[s - 1] = String.format(Locale.US, "Season %02d", s) + (s == pSelectedSeason ? "  ✓" : "");
+                sheet("Select Season", names, (d, idx) -> { pSelectedSeason = idx + 1; renderPortraitEpisodes(); });
+            });
+            hdr.addView(sBtn);
+        }
+        pEpisodesHolder.addView(hdr);
+
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(0, 0, 0, dp(14));
+
+        for (Catalog.Episode ep : seriesInfo.episodes) {
+            if (ep.season != pSelectedSeason) continue;
+            boolean isCur = pe != null && pe[0] == ep.season && pe[1] == ep.number;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable bg = Home.rounded(Home.CARD, dp(10));
+            bg.setStroke(dp(isCur ? 2 : 1), isCur ? Home.ACCENT : 0x1FFFFFFF);
+            card.setBackground(bg);
+            card.setClipToOutline(true);
+
+            FrameLayout art = new FrameLayout(this);
+            art.setBackgroundColor(0xFF282431);
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            art.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+            if (ep.thumb != null && ep.thumb.startsWith("http")) loadStill(iv, ep.thumb, dp(156));
+            ImageView plIc = new ImageView(this);
+            plIc.setImageResource(R.drawable.ic_p_play);
+            plIc.setColorFilter(isCur ? Home.ACCENT : 0xDDFFFFFF);
+            art.addView(plIc, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
+            card.addView(art, new LinearLayout.LayoutParams(dp(156), dp(88)));
+
+            TextView en = new TextView(this);
+            en.setText("E" + ep.number + (ep.title.isEmpty() ? "" : " · " + ep.title));
+            en.setTextColor(isCur ? Home.ACCENT : Color.WHITE);
+            en.setTextSize(12);
+            en.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            en.setSingleLine();
+            en.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            en.setPadding(dp(8), dp(7), dp(8), dp(8));
+            card.addView(en, new LinearLayout.LayoutParams(dp(156), -2));
+
+            card.setOnClickListener(v -> { if (!isCur) playEpisode(ep.season, ep.number); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = dp(10);
+            row.addView(card, lp);
+        }
+        hs.addView(row);
+        pEpisodesHolder.addView(hs);
+    }
+
+    void renderPortraitSuggestions(List<Catalog.Title> list) {
+        if (pSuggestHolder == null) return;
+        pSuggestHolder.removeAllViews();
+        String curId = detailInfo != null ? detailInfo.id : String.valueOf(getIntent().getStringExtra("imdb"));
+        List<Catalog.Title> shown = new ArrayList<>();
+        for (Catalog.Title t : list) {
+            if (t.id != null && !t.id.equals(curId) && shown.size() < 20) shown.add(t);
+        }
+        if (shown.isEmpty()) return;
+
+        TextView head = new TextView(this);
+        head.setText("Suggested Movies & Shows");
+        head.setTextColor(Color.WHITE);
+        head.setTextSize(17);
+        head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        head.setPadding(0, dp(4), 0, dp(10));
+        pSuggestHolder.addView(head);
+
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+
+        for (Catalog.Title t : shown) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            FrameLayout art = new FrameLayout(this);
+            art.setBackground(Home.rounded(Home.colorFor(t.name), dp(10)));
+            art.setClipToOutline(true);
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            art.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+            if (t.poster != null && t.poster.startsWith("http")) loadStill(iv, t.poster, dp(108));
+            card.addView(art, new LinearLayout.LayoutParams(dp(108), dp(160)));
+
+            TextView nm = new TextView(this);
+            nm.setText(t.name);
+            nm.setTextColor(0xDDFFFFFF);
+            nm.setTextSize(11.5f);
+            nm.setSingleLine();
+            nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            nm.setPadding(dp(2), dp(5), dp(2), 0);
+            card.addView(nm, new LinearLayout.LayoutParams(dp(108), -2));
+
+            card.setOnClickListener(v -> {
+                startActivity(new Intent(this, TitleActivity.class)
+                    .putExtra("id", t.id).putExtra("type", t.type).putExtra("name", t.name)
+                    .putExtra("year", t.year).putExtra("poster", t.poster)
+                    .putExtra("anime", t.anime).putExtra("tmdb", t.tmdb));
+                finish();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = dp(10);
+            row.addView(card, lp);
+        }
+        hs.addView(row);
+        pSuggestHolder.addView(hs);
+    }
+
+    // ---- Connect TV Action: Direct Camera QR Scan -> Save Permanently -> Play This Show Immediately! ----
+
+    void connectTvAction() {
+        if (casting != null) {
+            openRemote();
+            return;
+        }
+        // First time (no saved TV yet & no local TV): jump DIRECTLY into Camera QR Scanner -> Scan & Play!
+        if (!CloudCast.hasSavedTv() && Cast.targets().isEmpty()) {
+            TvLinkHelper.scanAndPlayOnTv(this);
+            return;
+        }
+        pickTv();
+    }
 
     void pickTv() {
         java.util.List<String[]> list = new ArrayList<>(Cast.targets());
         java.util.List<CloudCast.SavedTv> saved = CloudCast.savedTvs();
         java.util.List<String[]> all = new ArrayList<>();
 
-        // 1. Local Wi-Fi HANNUTV targets first
-        java.util.Set<String> localAppNames = new java.util.HashSet<>();
-        for (String[] t : list) {
-            if ("app".equals(t[1])) {
-                localAppNames.add(t[2].toLowerCase(Locale.ROOT));
-                all.add(t);
-            }
-        }
-        // 2. Saved Cloud TVs (work on Mobile Data & from anywhere in the world!)
         for (CloudCast.SavedTv tv : saved) {
-            boolean alsoLocal = localAppNames.contains(tv.name.toLowerCase(Locale.ROOT));
-            String lbl = tv.name + " - HANNUTV (" + (alsoLocal ? "Cloud Backup" : "Saved · Anywhere") + ")";
+            String lbl = tv.name + " - HANNUTV (Saved · Play Now)";
             all.add(new String[]{lbl, "cloud", tv.name, tv.tvId});
         }
-        // 3. Any local DLNA / Chromecast targets
         for (String[] t : list) {
-            if (!"app".equals(t[1])) all.add(t);
+            all.add(t);
         }
 
         int n = all.size();
-        String[] labels = new String[n + 2];
+        String[] labels = new String[n + 3];
         for (int i = 0; i < n; i++) labels[i] = all.get(i)[0];
-        labels[n] = "Pair TV with Code";
-        labels[n + 1] = App.t(R.string.cast_rescan);
+        labels[n] = "Scan TV QR Code (Camera)";
+        labels[n + 1] = "Enter TV Code Manually";
+        labels[n + 2] = App.t(R.string.cast_rescan);
 
-        sheet(n == 0 ? "Play on TV (Pair or Scan)" : "Play on TV", labels, (d, i) -> {
+        sheet("Connect TV & Play", labels, (d, i) -> {
             if (i < n) {
                 String[] chosen = all.get(i);
                 if ("cloud".equals(chosen[1])) castToCloud(new CloudCast.SavedTv(chosen[3], chosen[2], ""));
@@ -2596,7 +3258,11 @@ public class PlayerActivity extends Activity {
                 return;
             }
             if (i == n) {
-                CloudCast.showPairByCodeDialog(this, this::pickTv);
+                TvLinkHelper.scanAndPlayOnTv(this);
+                return;
+            }
+            if (i == n + 1) {
+                CloudCast.showPairByCodeDialog(this, tv -> { if (!isFinishing() && tv != null) castToCloud(tv); });
                 return;
             }
             Cast.rescan(this);
@@ -2677,6 +3343,14 @@ public class PlayerActivity extends Activity {
             say(App.t(R.string.cast_back));
         } else say(App.t(R.string.cast_playing_remote, casting));
         refreshChips();
+    }
+
+    @Override public void onBackPressed() {
+        if (!App.tv && landscape() && !inPip) {
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override public void finish() {
