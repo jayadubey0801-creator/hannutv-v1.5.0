@@ -94,6 +94,8 @@ public class PlayerActivity extends Activity {
     final List<LinearLayout> chips = new ArrayList<>();
     LinearLayout chipCast, chipRotate, chipEpisodes, chipPrev, chipNext, chipDub, chipServers, chipQuality, chipAudio, chipSubs, chipDownload, chipMore;
     // Flutter-style Mobile Portrait YouTube Layout (below 235dp video box; automatically hidden in Landscape, TV & PiP)
+    FrameLayout masterRoot;
+    AmbientGlowView ambientBgView;
     LinearLayout outerRoot;
     FrameLayout videoRoot;
     android.widget.ScrollView portraitScroll;
@@ -102,15 +104,22 @@ public class PlayerActivity extends Activity {
     TextView pTitleView, pMetaView;
     LinearLayout pActionRow, pDescHolder, pCastHolder, pServersHolder, pSiteServersHolder, pEpisodesHolder, pSuggestHolder;
     LinearLayout pPillConnectTv, pPillWatchlist, pPillShare, pPillDownload, pPillSearch, pPillRotate, pPillQuality, pPillAudio, pPillDub, pPillSubs, pPillServers, pPillMore;
-    LinearLayout changeServerOverlay;
+    LinearLayout changeServerOverlay, preloadWaitOverlay;
+    TextView preloadWaitText;
     View ambientGlowBar;
     Catalog.Title detailInfo;
     HannuTmdb.Details tmdbDetails;
     List<HannuTmdb.EpItem> tmdbSeasonEps = new ArrayList<>();
-    boolean pDescExpanded, serverFailedMode;
+    boolean pDescExpanded, serverFailedMode, waitingPreloadMode;
     int pSelectedSeason = 1;
-    int ambientColor = 0xFF3E1F5E;
-    android.animation.ValueAnimator ambientAnim;
+    // Zero-allocation reusable buffers for 0.1s (100ms) real-time 8-zone RGB extraction
+    android.graphics.Bitmap rgbSampleBmp;
+    final int[] rgbPxBuf = new int[36 * 20];
+    final int[] rgbZonesWork = new int[8];
+    final float[] rgbHsvTmp = new float[3];
+    volatile boolean rgbCopyBusy;
+    SpeechMeter activeMeter;
+    boolean pipRegistered;
     Catalog.Title seriesInfo;   // the series playing, with its episodes (for Episodes and Next)
     View panel;                 // the Episodes list, over the video
     boolean shelfOpen;          // the panel is the strip of cards along the bottom (the controls stay on with it)
@@ -161,7 +170,7 @@ public class PlayerActivity extends Activity {
     };
 
     static android.content.Intent open(android.content.Context c, String url, boolean dash, Map<String, String> headers, List<String> subs, String title) {
-        return new android.content.Intent(c, PlayerActivity.class).putExtra("url", url).putExtra("dash", dash)
+        return new android.content.Intent(c, PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("url", url).putExtra("dash", dash)
             .putExtra("headers", new JSONObject(headers).toString()).putStringArrayListExtra("subs", new ArrayList<>(subs)).putExtra("title", title);
     }
 
@@ -173,17 +182,29 @@ public class PlayerActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // STRICT SINGLETON GUARD: Never allow 2 PlayerActivity instances to exist at the same time!
+        if (current != null && current != this && !current.isFinishing()) {
+            try { current.keepWeb = true; current.finish(); } catch (Throwable ignored) { }
+        }
         current = this;
+        activeMeter = meter;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        boolean usePreload = getIntent().getBooleanExtra("usePreload", false);
         serverFailedMode = getIntent().getBooleanExtra("serverFailed", false);
         String url = getIntent().getStringExtra("url");
-        if ((url == null || url.isEmpty()) && !serverFailedMode) { finish(); return; }
+        if ((url == null || url.isEmpty()) && !serverFailedMode && !usePreload) { finish(); return; }
         base = url != null ? Sniffer.path(url) : "";
-        Subs.delayMs = 0;   // timing belongs to one video
+        Subs.delayMs = 0;
         if (getIntent().hasExtra("mime")) sibs = Iptv.siblings(channel());
         buildUi();
         routeThroughWarp();
-        if (serverFailedMode) {
+
+        if (usePreload) {
+            episodeLine();
+            if (!App.tv) loadPortraitMeta();
+            attachToStreamPreloader();
+        } else if (serverFailedMode) {
             if (spinner != null) spinner.setVisibility(View.GONE);
             if (controls != null) controls.setVisibility(View.GONE);
             episodeLine();
@@ -191,6 +212,31 @@ public class PlayerActivity extends Activity {
             if (!App.tv) loadPortraitMeta();
         } else {
             startPlayer(url);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        setIntent(intent);
+        if (title != null) {
+            String t = Home.cleanDisplayTitle(intent.getStringExtra("title"));
+            if (!t.isEmpty()) title.setText(t);
+        }
+        if (intent.getBooleanExtra("usePreload", false)) {
+            episodeLine();
+            if (!App.tv) loadPortraitMeta();
+            attachToStreamPreloader();
+        } else if (intent.getBooleanExtra("serverFailed", false)) {
+            showChangeServerOverlay();
+        } else {
+            String u = intent.getStringExtra("url");
+            if (u != null && !u.isEmpty()) {
+                base = Sniffer.path(u);
+                if (player != null) { try { player.release(); } catch (Throwable ignored) { } player = null; }
+                activeMeter = meter;
+                startPlayer(u);
+            }
         }
     }
 
@@ -736,9 +782,35 @@ public class PlayerActivity extends Activity {
         changeServerOverlay.setVisibility(View.GONE);
         root.addView(changeServerOverlay, new FrameLayout.LayoutParams(-1, -1));
 
+        // Fast in-place server loading overlay (no 2nd player window ever!)
+        preloadWaitOverlay = new LinearLayout(this);
+        preloadWaitOverlay.setOrientation(LinearLayout.VERTICAL);
+        preloadWaitOverlay.setGravity(Gravity.CENTER);
+        preloadWaitOverlay.setBackgroundColor(0xF00B0910);
+        preloadWaitOverlay.setPadding(dp(20), dp(14), dp(20), dp(14));
+        preloadWaitOverlay.setClickable(true);
+        preloadWaitOverlay.addView(new Home.Spinner(this), new LinearLayout.LayoutParams(dp(42), dp(42)));
+        preloadWaitText = new TextView(this);
+        preloadWaitText.setText("⚡  Connecting to fast server...");
+        preloadWaitText.setTextColor(Color.WHITE);
+        preloadWaitText.setTextSize(14);
+        preloadWaitText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        preloadWaitText.setGravity(Gravity.CENTER);
+        preloadWaitText.setPadding(0, dp(12), 0, 0);
+        preloadWaitOverlay.addView(preloadWaitText);
+        preloadWaitOverlay.setVisibility(View.GONE);
+        root.addView(preloadWaitOverlay, new FrameLayout.LayoutParams(-1, -1));
+
+        masterRoot = new FrameLayout(this);
+        masterRoot.setBackgroundColor(Home.BG);
+        if (!App.tv) {
+            ambientBgView = new AmbientGlowView(this);
+            masterRoot.addView(ambientBgView, new FrameLayout.LayoutParams(-1, -1));
+        }
+
         outerRoot = new LinearLayout(this);
         outerRoot.setOrientation(LinearLayout.VERTICAL);
-        outerRoot.setBackgroundColor(Color.BLACK);
+        outerRoot.setBackgroundColor(Color.TRANSPARENT);
         outerRoot.addView(root, new LinearLayout.LayoutParams(-1, -1));
 
         if (!App.tv) {
@@ -748,7 +820,8 @@ public class PlayerActivity extends Activity {
             outerRoot.addView(portraitScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         }
 
-        setContentView(outerRoot);
+        masterRoot.addView(outerRoot, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(masterRoot);
         applyPlayerLayoutMode();
     }
 
@@ -798,8 +871,6 @@ public class PlayerActivity extends Activity {
         notice.setText(forward ? "2x  \u25B6\u25B6" : "\u25C0\u25C0  2x");
         notice.setVisibility(View.VISIBLE);
         App.main.removeCallbacks(hideNotice);
-        App.main.removeCallbacks(ambientLoop);
-        if (ambientAnim != null) { ambientAnim.cancel(); ambientAnim = null; }
         if (forward) {
             heldSpeed = player.getPlaybackParameters().speed;
             player.setPlaybackSpeed(2f);
@@ -1254,7 +1325,7 @@ public class PlayerActivity extends Activity {
         };
         player = new ExoPlayer.Builder(this, renderers.setEnableDecoderFallback(true).setMediaCodecSelector(PlayerActivity::decoders))
             .setMediaSourceFactory(new DefaultMediaSourceFactory(data)).setHandleAudioBecomingNoisy(true)
-            .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder().setTargetBufferBytes(PlayerStats.bufferBytes(Runtime.getRuntime().maxMemory())).build()).build();
+            .setLoadControl(StreamPreloader.fastLoadControl()).build();
         player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true);
         player.setVideoSurfaceView(surface);
@@ -1362,9 +1433,12 @@ public class PlayerActivity extends Activity {
         if (!App.tv) loadPortraitMeta();
         showControls();
         App.main.post(tick);
-        if (!App.tv) App.main.postDelayed(ambientLoop, 1200);
-        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE), 4 /* RECEIVER_NOT_EXPORTED */);
-        else registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE));
+        if (!App.tv) { App.main.removeCallbacks(ambientLoop); App.main.postDelayed(ambientLoop, 150); }
+        if (!pipRegistered) {
+            pipRegistered = true;
+            if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE), 4 /* RECEIVER_NOT_EXPORTED */);
+            else registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE));
+        }
     }
 
     /**
@@ -2515,7 +2589,7 @@ public class PlayerActivity extends Activity {
     final Runnable syncCheck = new Runnable() {
         @Override public void run() {
             if (player == null || isFinishing() || syncCues == null || Subs.delayMs != syncSet || syncTries++ >= 8) return;
-            float[] level = meter.snapshot();
+            float[] level = (activeMeter != null ? activeMeter : meter).snapshot();
             List<long[]> cues = syncCues;
             App.io.execute(() -> {
                 Long d = SubSync.offset(level, cues);
@@ -2647,7 +2721,7 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    // ---- Rotate, Live Dynamic Ambient Glow & Flutter-Style Mobile Portrait YouTube Shell ----
+    // ---- Rotate, Instant Hot Preload Attachment, & 0.1s 8-Zone Real-Time RGB Ambilight Engine ----
 
     boolean isPortraitShell() {
         return !App.tv && !inPip && !landscape() && portraitScroll != null;
@@ -2659,66 +2733,336 @@ public class PlayerActivity extends Activity {
             : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
+    void showPreloadWaitOverlay(String msg) {
+        waitingPreloadMode = true;
+        serverFailedMode = false;
+        if (changeServerOverlay != null) changeServerOverlay.setVisibility(View.GONE);
+        if (preloadWaitText != null && msg != null) preloadWaitText.setText("\u26A1  " + msg);
+        if (preloadWaitOverlay != null) preloadWaitOverlay.setVisibility(View.VISIBLE);
+        if (controls != null) controls.setVisibility(View.GONE);
+        if (spinner != null) spinner.setVisibility(View.GONE);
+    }
+
+    void hidePreloadWaitOverlay() {
+        waitingPreloadMode = false;
+        if (preloadWaitOverlay != null) preloadWaitOverlay.setVisibility(View.GONE);
+    }
+
     void showChangeServerOverlay() {
+        waitingPreloadMode = false;
         serverFailedMode = true;
+        if (preloadWaitOverlay != null) preloadWaitOverlay.setVisibility(View.GONE);
         if (changeServerOverlay != null) changeServerOverlay.setVisibility(View.VISIBLE);
         if (controls != null) controls.setVisibility(View.GONE);
         if (spinner != null) spinner.setVisibility(View.GONE);
         renderPortraitSiteServers();
     }
 
-    void applyAmbientColor(int color) {
-        if (outerRoot == null || !isPortraitShell()) return;
-        int topGlow = (color & 0x00FFFFFF) | 0x78000000;
-        int midGlow = (color & 0x00FFFFFF) | 0x29000000;
-        outerRoot.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{topGlow, midGlow, Home.BG, Home.BG}));
-        if (ambientGlowBar != null) {
-            ambientGlowBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{(color & 0x00FFFFFF) | 0x33000000, (color & 0x00FFFFFF) | 0xDD000000, (color & 0x00FFFFFF) | 0x33000000}));
+    /** Connects to StreamPreloader (which already started pre-buffering during the 15s Ad!). */
+    void attachToStreamPreloader() {
+        StreamPreloader.HotResult ready = StreamPreloader.claimReadyResult();
+        if (ready != null) {
+            adoptHotResult(ready);
+            return;
+        }
+        if (StreamPreloader.isFailedAll()) {
+            showChangeServerOverlay();
+            return;
+        }
+        showPreloadWaitOverlay(StreamPreloader.statusText().isEmpty() ? "Loading fastest server..." : StreamPreloader.statusText());
+        StreamPreloader.setStatusListener((msg, isReady) -> {
+            if (isFinishing() || !waitingPreloadMode) return;
+            if (preloadWaitText != null) preloadWaitText.setText("\u26A1  " + msg);
+        });
+        StreamPreloader.attachReadyCallback(new StreamPreloader.ReadyCallback() {
+            @Override public void onStreamReady(StreamPreloader.HotResult result) {
+                if (isFinishing()) return;
+                adoptHotResult(result);
+            }
+            @Override public void onAllFailed(String message) {
+                if (isFinishing()) return;
+                showChangeServerOverlay();
+            }
+        });
+    }
+
+    /** Claims a pre-buffered Hot ExoPlayer (0.1s instant play!) or starts the captured stream in-place! */
+    void adoptHotResult(StreamPreloader.HotResult res) {
+        if (res == null || isFinishing()) return;
+        hidePreloadWaitOverlay();
+        serverFailedMode = false;
+        if (changeServerOverlay != null) changeServerOverlay.setVisibility(View.GONE);
+
+        // Update this Activity's Intent with the active server's stream metadata (so Download, Cast, Resume work!)
+        Intent in = getIntent();
+        in.putExtra("url", res.url);
+        in.putExtra("dash", res.dash);
+        in.putExtra("headers", res.headersJson);
+        in.putStringArrayListExtra("subs", res.subs);
+        in.putExtra("site", res.siteName);
+        in.putExtra("siteUrl", res.siteUrl);
+        if (res.pageTitle != null && !res.pageTitle.isEmpty()) in.putExtra("pageTitle", res.pageTitle);
+        if (res.pageUrl != null && !res.pageUrl.isEmpty()) in.putExtra("pageUrl", res.pageUrl);
+        if (res.poster != null && !res.poster.isEmpty()) in.putExtra("image", res.poster);
+        base = Sniffer.path(res.url);
+
+        // Cleanly release any previous player before attaching the new one
+        if (booster != null) { booster.release(); booster = null; }
+        if (voices != null) { voices.release(); voices = null; }
+        if (player != null) {
+            try { player.release(); } catch (Throwable ignored) { }
+            player = null;
+        }
+        subsTried = false;
+        scrobbled = false;
+        stopped = false;
+        onTexture = false;
+
+        if (res.hotPlayer != null) {
+            // INSTANT 0.1-SECOND START: Adopt the already-buffered Hot ExoPlayer from the 15s Ad!
+            player = res.hotPlayer;
+            res.hotPlayer = null;
+            mediaItem = res.hotMediaItem;
+            subList = res.hotSubList != null ? res.hotSubList : new ArrayList<>();
+            activeMeter = res.hotMeter != null ? res.hotMeter : meter;
+            startedAt = res.hotResumeMs;
+
+            player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true);
+            player.setAudioSessionId(((AudioManager) getSystemService(AUDIO_SERVICE)).generateAudioSessionId());
+            player.setVolume(1f);
+            applyBoost(false);
+
+            surface.setVisibility(View.VISIBLE);
+            texture.setVisibility(View.GONE);
+            player.setVideoSurfaceView(surface);
+            player.setVideoFrameMetadataListener(fpsMeter);
+            player.addAnalyticsListener(stats);
+            attachStandardPlayerListener(player);
+
+            setDebug(App.prefs.getBoolean("playerDebug", false));
+            if (startedAt > 10000) say(App.t(R.string.player_resumed_at, clock(startedAt)));
+            if (player.getPlaybackState() == Player.STATE_READY) {
+                readyAt = SystemClock.elapsedRealtime();
+                spinner.setVisibility(View.GONE);
+                if (!subsTried) { subsTried = true; autoSubs(); loadSkips(); }
+            }
+            player.play();
+
+            episodeLine();
+            renderPortraitSiteServers();
+            showControls();
+            App.main.removeCallbacks(tick);
+            App.main.post(tick);
+            if (!App.tv) {
+                App.main.removeCallbacks(ambientLoop);
+                App.main.postDelayed(ambientLoop, 150);
+            }
+            if (!pipRegistered) {
+                pipRegistered = true;
+                if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE), 4);
+                else registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE));
+            }
+            refreshChips();
+        } else {
+            activeMeter = meter;
+            startPlayer(res.url);
+            renderPortraitSiteServers();
         }
     }
 
-    void animateAmbientTo(int targetColor) {
-        if (targetColor == ambientColor || isFinishing()) return;
-        if (ambientAnim != null) ambientAnim.cancel();
-        ambientAnim = android.animation.ValueAnimator.ofArgb(ambientColor, targetColor);
-        ambientAnim.setDuration(950);
-        ambientAnim.addUpdateListener(anim -> {
-            ambientColor = (Integer) anim.getAnimatedValue();
-            applyAmbientColor(ambientColor);
+    void attachStandardPlayerListener(ExoPlayer p) {
+        p.addListener(new Player.Listener() {
+            @Override public void onPlaybackStateChanged(int s) {
+                if (s == Player.STATE_READY && readyAt == 0) readyAt = SystemClock.elapsedRealtime();
+                spinner.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                if (s == Player.STATE_READY && getIntent().hasExtra("mime")) Iptv.played(channel());
+                if (s == Player.STATE_READY && !scrobbled && p.getPlayWhenReady()) { scrobbled = true; scrobble("start"); }
+                if (s == Player.STATE_READY && !subsTried) { subsTried = true; autoSubs(); loadSkips(); }
+                if (s == Player.STATE_ENDED) {
+                    resume.remove(base);
+                    scrobble("stop");
+                    int[] n = episodeStep(1);
+                    if (n != null && !inPip) playEpisode(n[0], n[1]); else if (!inPip) finish();
+                }
+                update();
+            }
+            @Override public void onPlayWhenReadyChanged(boolean play, int reason) {
+                if (scrobbled && !isFinishing()) scrobble(play ? "start" : "pause");
+            }
+            @Override public void onIsPlayingChanged(boolean playing) {
+                update();
+                updatePip();
+                if (playing) hideAt = System.currentTimeMillis() + 3500; else showControls();
+            }
+            @Override public void onVideoSizeChanged(VideoSize v) {
+                measuredFps = 0; fpsMinGapUs = Long.MAX_VALUE; fpsFrames = 0;
+                if (v.width > 0 && v.height > 0) {
+                    float ratio = v.width * v.pixelWidthHeightRatio / v.height;
+                    if (Math.abs(ratio - videoRatio) > 0.01f) barX = barY = -1;
+                    videoRatio = ratio;
+                }
+                fit(); updatePip(); refreshChips();
+            }
+            @Override public void onTracksChanged(Tracks t) { refreshChips(); }
+            @Override public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters pp) { refreshChips(); }
+            @Override public void onCues(CueGroup group) { showCues(group); }
+            @Override public void onPlayerError(PlaybackException e) {
+                Log.w(TAG, "hot playback error", e);
+                if (!App.tv && !getIntent().hasExtra("mime")) {
+                    if (spinner != null) spinner.setVisibility(View.GONE);
+                    showChangeServerOverlay();
+                    return;
+                }
+                Toast.makeText(PlayerActivity.this, App.t(R.string.player_cant_play, e.getErrorCodeName()), Toast.LENGTH_LONG).show();
+                finish();
+            }
         });
-        ambientAnim.start();
     }
 
-    /** Samples live video frames every 1.4s via PixelCopy/TextureView so background shifts dynamically with every movie scene! */
+    /** Updates all 8 independent RGB glow zones (Left, Right, Top, Bottom) + 3-color live video edge bar! */
+    void pushRgbZones(int[] zones) {
+        if (zones == null || zones.length < 8 || isFinishing()) return;
+        if (ambientBgView != null) ambientBgView.setTargetZones(zones);
+        if (ambientGlowBar != null && isPortraitShell()) {
+            // Bottom-Left (6) -> Bottom-Center (5) -> Bottom-Right (4) multi-color RGB neon edge!
+            ambientGlowBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{
+                    (zones[6] & 0x00FFFFFF) | 0xEE000000,
+                    (zones[5] & 0x00FFFFFF) | 0xFF000000,
+                    (zones[4] & 0x00FFFFFF) | 0xEE000000
+                }));
+        }
+    }
+
+    /** Samples live video frames every 0.1s (100ms) into a reusable 36x20 buffer for true Left/Right multi-zone RGB Ambilight! */
     final Runnable ambientLoop = new Runnable() {
         @Override public void run() {
             if (isFinishing() || App.tv) return;
-            App.main.postDelayed(this, 1400);
-            if (!isPortraitShell() || player == null || !player.isPlaying() || serverFailedMode) return;
+            App.main.postDelayed(this, 100);
+            if (!isPortraitShell() || player == null || !player.isPlaying() || serverFailedMode || waitingPreloadMode || rgbCopyBusy) return;
             try {
                 if (onTexture && texture != null && texture.isAvailable()) {
-                    android.graphics.Bitmap b = texture.getBitmap(48, 27);
-                    if (b != null) sampleAmbientBitmap(b);
+                    if (rgbSampleBmp == null || rgbSampleBmp.isRecycled()) {
+                        rgbSampleBmp = android.graphics.Bitmap.createBitmap(36, 20, android.graphics.Bitmap.Config.ARGB_8888);
+                    }
+                    android.graphics.Bitmap b = texture.getBitmap(rgbSampleBmp);
+                    if (b != null) sampleRgbZonesAsync(b);
                     return;
                 }
                 if (surface != null && surface.getWidth() > 0 && surface.getHeight() > 0 && surface.getHolder().getSurface().isValid()) {
-                    android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(48, 27, android.graphics.Bitmap.Config.ARGB_8888);
-                    android.view.PixelCopy.request(surface, bmp, res -> {
-                        if (res == android.view.PixelCopy.SUCCESS) sampleAmbientBitmap(bmp);
-                        else bmp.recycle();
+                    if (rgbSampleBmp == null || rgbSampleBmp.isRecycled()) {
+                        rgbSampleBmp = android.graphics.Bitmap.createBitmap(36, 20, android.graphics.Bitmap.Config.ARGB_8888);
+                    }
+                    rgbCopyBusy = true;
+                    android.view.PixelCopy.request(surface, rgbSampleBmp, res -> {
+                        if (res == android.view.PixelCopy.SUCCESS && !isFinishing()) {
+                            sampleRgbZonesAsync(rgbSampleBmp);
+                        } else {
+                            rgbCopyBusy = false;
+                        }
                     }, App.main);
                 }
-            } catch (Throwable ignored) { }
+            } catch (Throwable ignored) {
+                rgbCopyBusy = false;
+            }
         }
     };
 
-    void sampleAmbientBitmap(android.graphics.Bitmap bmp) {
+    void sampleRgbZonesAsync(android.graphics.Bitmap bmp) {
+        rgbCopyBusy = true;
         App.io.execute(() -> {
-            int col = HannuTmdb.extractVibrantColor(bmp, ambientColor);
-            bmp.recycle();
-            runOnUiThread(() -> { if (!isFinishing() && isPortraitShell()) animateAmbientTo(col); });
+            try {
+                HannuTmdb.extract8ZoneRgb(bmp, rgbPxBuf, rgbZonesWork, rgbHsvTmp);
+                final int[] snap = rgbZonesWork.clone();
+                runOnUiThread(() -> {
+                    rgbCopyBusy = false;
+                    if (!isFinishing() && isPortraitShell()) pushRgbZones(snap);
+                });
+            } catch (Throwable t) {
+                rgbCopyBusy = false;
+            }
         });
+    }
+
+    /** GPU-accelerated 60fps 8-Zone Multi-Color RGB Ambilight Background View (independent Left/Right/Top/Bottom radial lights!). */
+    static final class AmbientGlowView extends View {
+        private final int[] cur = {0xFF6B21A8, 0xFF9333EA, 0xFFDB2777, 0xFFE11D48, 0xFF2563EB, 0xFF7C3AED, 0xFF06B6D4, 0xFF4F46E5};
+        private final int[] tgt = {0xFF6B21A8, 0xFF9333EA, 0xFFDB2777, 0xFFE11D48, 0xFF2563EB, 0xFF7C3AED, 0xFF06B6D4, 0xFF4F46E5};
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private int videoH;
+        private boolean animating;
+
+        AmbientGlowView(Context c) {
+            super(c);
+            videoH = Home.dp(c, 235);
+        }
+
+        void setTargetZones(int[] z) {
+            if (z == null || z.length < 8) return;
+            System.arraycopy(z, 0, tgt, 0, 8);
+            if (!animating) {
+                animating = true;
+                postInvalidateOnAnimation();
+            }
+        }
+
+        private static int lerpChannel(int a, int b) {
+            int d = b - a;
+            if (Math.abs(d) <= 2) return b;
+            return a + (int) (d * 0.30f);   // snappy 0.1s response with buttery 60fps transitions!
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            boolean changed = false;
+            for (int i = 0; i < 8; i++) {
+                int c = cur[i], t = tgt[i];
+                if (c != t) {
+                    int r = lerpChannel((c >> 16) & 0xFF, (t >> 16) & 0xFF);
+                    int g = lerpChannel((c >> 8) & 0xFF, (t >> 8) & 0xFF);
+                    int b = lerpChannel(c & 0xFF, t & 0xFF);
+                    cur[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                    if (cur[i] != t) changed = true;
+                }
+            }
+
+            cv.drawColor(Home.BG);
+            float vy = videoH;
+            float rBig = w * 0.64f;
+            float rSide = w * 0.56f;
+
+            // Left edge RGB spill (Zone 6 Bottom-Left + Zone 7 Mid-Left) -> lights left side of UI!
+            drawGlow(cv, 0f, vy + h * 0.04f, rBig, cur[6], 0xA8);
+            drawGlow(cv, 0f, vy + h * 0.26f, rSide, cur[7], 0x70);
+            // Right edge RGB spill (Zone 4 Bottom-Right + Zone 3 Mid-Right) -> lights right side of UI!
+            drawGlow(cv, w, vy + h * 0.04f, rBig, cur[4], 0xA8);
+            drawGlow(cv, w, vy + h * 0.26f, rSide, cur[3], 0x70);
+            // Center RGB spill directly below video (Zone 5 Bottom-Center)
+            drawGlow(cv, w * 0.5f, vy + h * 0.02f, rBig * 0.90f, cur[5], 0x8C);
+            // Lower ambient RGB spill (Zone 0 Top-Left on lower-left, Zone 2 Top-Right on lower-right)
+            drawGlow(cv, w * 0.14f, vy + h * 0.48f, rSide * 0.85f, cur[0], 0x45);
+            drawGlow(cv, w * 0.86f, vy + h * 0.48f, rSide * 0.85f, cur[2], 0x45);
+
+            if (changed) {
+                postInvalidateOnAnimation();
+            } else {
+                animating = false;
+            }
+        }
+
+        private void drawGlow(android.graphics.Canvas cv, float cx, float cy, float radius, int rgb, int alpha) {
+            int centerCol = (rgb & 0x00FFFFFF) | (alpha << 24);
+            int midCol = (rgb & 0x00FFFFFF) | ((alpha / 3) << 24);
+            paint.setShader(new android.graphics.RadialGradient(
+                cx, cy, Math.max(1f, radius),
+                new int[]{centerCol, midCol, 0x00000000},
+                new float[]{0f, 0.52f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+            cv.drawCircle(cx, cy, radius, paint);
+        }
     }
 
     void applyPlayerLayoutMode() {
@@ -2729,10 +3073,14 @@ public class PlayerActivity extends Activity {
             getWindow().setNavigationBarColor(Home.BG);
             outerRoot.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
             outerRoot.setFitsSystemWindows(true);
-            applyAmbientColor(ambientColor);
+            outerRoot.setBackgroundColor(Color.TRANSPARENT);
+            if (ambientBgView != null) ambientBgView.setVisibility(View.VISIBLE);
             videoRoot.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(235)));
             if (ambientGlowBar != null) ambientGlowBar.setVisibility(View.VISIBLE);
-            if (portraitScroll != null) portraitScroll.setVisibility(View.VISIBLE);
+            if (portraitScroll != null) {
+                portraitScroll.setBackgroundColor(Color.TRANSPARENT);
+                portraitScroll.setVisibility(View.VISIBLE);
+            }
             if (portraitFsBtn != null) portraitFsBtn.setVisibility(View.VISIBLE);
             if (chipRow != null) chipRow.setVisibility(View.GONE);
             if (title != null) title.setVisibility(View.GONE);
@@ -2750,6 +3098,7 @@ public class PlayerActivity extends Activity {
         } else {
             outerRoot.setFitsSystemWindows(false);
             outerRoot.setBackgroundColor(Color.BLACK);
+            if (ambientBgView != null) ambientBgView.setVisibility(View.GONE);
             videoRoot.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
             if (ambientGlowBar != null) ambientGlowBar.setVisibility(View.GONE);
             if (portraitScroll != null) portraitScroll.setVisibility(View.GONE);
@@ -2812,7 +3161,8 @@ public class PlayerActivity extends Activity {
 
         pPillConnectTv = actionPill(R.drawable.ic_tv, "Connect TV", Color.WHITE, Home.ACCENT, this::connectTvAction);
         pPillWatchlist = actionPill(R.drawable.ic_add, "Add to Watchlist", Color.WHITE, 0xFF211D2B, this::togglePortraitWatchlist);
-        pPillShare = actionPill(R.drawable.ic_p_forward, "Share", Color.WHITE, 0xFF211D2B, this::shareCurrentTitle);
+        pPillShare = actionPill(R.drawable.ic_p_forward, "Share", Color.WHITE, 0xB8211D2B, this::shareCurrentTitle);
+        ((ImageView) pPillShare.getChildAt(0)).setImageDrawable(HannuTmdb.shareIcon(this, Color.WHITE));
         pPillDownload = actionPill(R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B, this::confirmDownload);
         pPillSearch = actionPill(R.drawable.ic_search, "Search", Color.WHITE, 0xFF211D2B, () -> startActivity(new Intent(this, SearchActivity.class)));
         pPillRotate = actionPill(R.drawable.ic_p_fullscreen, "Rotate", Color.WHITE, 0xFF211D2B, this::toggleRotate);
@@ -2956,7 +3306,8 @@ public class PlayerActivity extends Activity {
         updatePill(pPillWatchlist, hasTitleId, inList ? R.drawable.ic_p_check : R.drawable.ic_add,
             inList ? "In Watchlist" : "Add to Watchlist", inList ? Home.AMBER : Color.WHITE, 0xFF211D2B);
 
-        updatePill(pPillShare, !getIntent().hasExtra("mime"), R.drawable.ic_p_forward, "Share", Color.WHITE, 0xFF211D2B);
+        updatePill(pPillShare, !getIntent().hasExtra("mime"), 0, "Share", Color.WHITE, 0xB8211D2B);
+        if (pPillShare != null) ((ImageView) pPillShare.getChildAt(0)).setImageDrawable(HannuTmdb.shareIcon(this, Color.WHITE));
         updatePill(pPillDownload, canDownload(), R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B);
         updatePill(pPillQuality, chipQuality != null && chipQuality.getVisibility() == View.VISIBLE, R.drawable.ic_p_quality,
             quality == null || quality.isEmpty() ? "Quality" : quality, Color.WHITE, 0xFF211D2B);
@@ -3036,12 +3387,15 @@ public class PlayerActivity extends Activity {
                 HannuTmdb.Details d = HannuTmdb.fetchFullDetails(useImdb, useTmdb, cleanName, isSeries);
                 if (d == null) return;
 
-                // Seed ambient color from backdrop/poster right away
+                // Seed initial 8-zone RGB colors from movie backdrop/poster right away
                 if (!d.backdrop.isEmpty() || !d.poster.isEmpty()) {
                     android.graphics.Bitmap b = Home.fetch(!d.backdrop.isEmpty() ? d.backdrop : d.poster, 180);
                     if (b != null) {
-                        int c = HannuTmdb.extractVibrantColor(b, ambientColor);
-                        runOnUiThread(() -> { if (!isFinishing() && isPortraitShell()) animateAmbientTo(c); });
+                        android.graphics.Bitmap small = android.graphics.Bitmap.createScaledBitmap(b, 36, 20, true);
+                        int[] z = new int[8];
+                        HannuTmdb.extract8ZoneRgb(small, new int[36 * 20], z, new float[3]);
+                        small.recycle();
+                        runOnUiThread(() -> { if (!isFinishing() && isPortraitShell()) pushRgbZones(z); });
                     }
                 }
 
@@ -3098,7 +3452,7 @@ public class PlayerActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        card.setBackground(Home.rounded(Home.CARD, dp(14)));
+        card.setBackground(Home.rounded(0xCC1A1721, dp(14)));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
         clp.bottomMargin = dp(10);
 
@@ -3323,7 +3677,7 @@ public class PlayerActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
-        GradientDrawable bbg = Home.rounded(0xFF15121C, dp(14));
+        GradientDrawable bbg = Home.rounded(0xCC15121C, dp(14));
         bbg.setStroke(dp(1), 0x1FFFFFFF);
         box.setBackground(bbg);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
@@ -3429,45 +3783,54 @@ public class PlayerActivity extends Activity {
     }
 
     void switchToSiteServer(Sites.Site s, int serverNum) {
-        if (s == null) return;
+        if (s == null || isFinishing()) return;
         boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime);
         App.prefs.edit().putString(isAnime ? "watchsite:anime" : "watchsite", s.url).apply();
         if (player != null && !serverFailedMode) {
             carryMs = player.getCurrentPosition();
             carryAt = SystemClock.elapsedRealtime();
+            try { player.pause(); } catch (Throwable ignored) { }
         }
-        Catalog.Title t = detailInfo != null ? detailInfo : new Catalog.Title();
-        if (t.id == null || t.id.isEmpty()) t.id = String.valueOf(getIntent().getStringExtra("imdb"));
-        if (t.name == null || t.name.isEmpty()) t.name = title != null ? Home.cleanDisplayTitle(title.getText().toString()) : "";
-        if (t.type == null || t.type.isEmpty()) t.type = ((tmdbDetails != null && tmdbDetails.isSeries) || getIntent().getBooleanExtra("series", false)) ? "series" : "movie";
-        if (t.year == null || t.year.isEmpty()) t.year = String.valueOf(getIntent().getStringExtra("year"));
-        if (t.tmdb == null || t.tmdb.isEmpty()) t.tmdb = tmdbDetails != null && tmdbDetails.tmdbId > 0 ? String.valueOf(tmdbDetails.tmdbId) : String.valueOf(getIntent().getStringExtra("tmdb"));
-        t.anime = isAnime;
+        // Cleanly close any background WebActivity so it can NEVER spawn a second player!
+        if (WebActivity.active != null) {
+            try { WebActivity.active.playerLaunched = true; WebActivity.active.finish(); } catch (Throwable ignored) { }
+        }
 
-        String link = Sites.deeplink(s.url, t);
+        Intent meta = new Intent(getIntent());
+        meta.putExtra("site", s.name);
+        meta.putExtra("siteUrl", s.url);
+        if (detailInfo != null) {
+            if (detailInfo.id != null && !detailInfo.id.isEmpty()) meta.putExtra("imdb", detailInfo.id);
+            if (detailInfo.name != null && !detailInfo.name.isEmpty()) meta.putExtra("name", detailInfo.name);
+            if (detailInfo.year != null && !detailInfo.year.isEmpty()) meta.putExtra("year", detailInfo.year);
+            if (detailInfo.tmdb != null && !detailInfo.tmdb.isEmpty()) meta.putExtra("tmdb", detailInfo.tmdb);
+            if (detailInfo.poster != null && !detailInfo.poster.isEmpty()) meta.putExtra("poster", detailInfo.poster);
+            meta.putExtra("series", detailInfo.series());
+            meta.putExtra("anime", detailInfo.anime);
+        } else if (tmdbDetails != null) {
+            if (!tmdbDetails.imdbId.isEmpty()) meta.putExtra("imdb", tmdbDetails.imdbId);
+            if (tmdbDetails.tmdbId > 0) meta.putExtra("tmdb", String.valueOf(tmdbDetails.tmdbId));
+            meta.putExtra("series", tmdbDetails.isSeries);
+        }
         int[] pe = pageEpisode();
-        int sec = pe != null ? pe[0] : getIntent().getIntExtra("season", 0);
-        int ep = pe != null ? pe[1] : getIntent().getIntExtra("episode", 0);
+        if (pe != null) { meta.putExtra("season", pe[0]); meta.putExtra("episode", pe[1]); }
 
-        Intent next = WebActivity.open(this, s.name, s.url, link != null ? link : s.url)
-            .putExtra("stealth", true)
-            .putExtra("imdb", t.id)
-            .putExtra("tmdb", t.tmdb)
-            .putExtra("series", t.series())
-            .putExtra("anime", t.anime)
-            .putExtra("name", t.name)
-            .putExtra("year", t.year)
-            .putExtra("poster", t.poster != null ? t.poster : getIntent().getStringExtra("poster"))
-            .putExtra("season", sec)
-            .putExtra("episode", ep);
-        if (link != null) next.putExtra("play", !t.series());
-        else next.putExtra("q", t.name).putExtra("year", t.year);
+        // Highlight active server immediately & switch right inside THIS SAME PlayerActivity!
+        getIntent().putExtra("site", s.name);
+        getIntent().putExtra("siteUrl", s.url);
+        renderPortraitSiteServers();
+        showPreloadWaitOverlay("Switching to Server " + serverNum + "...");
 
-        Toast.makeText(this, "Switching to Server " + serverNum + "...", Toast.LENGTH_SHORT).show();
-        if (WebActivity.active != null) WebActivity.active.finish();
-        keepWeb = true;
-        startActivity(next);
-        finish();
+        StreamPreloader.switchServerDirect(this, meta, s, serverNum, false, new StreamPreloader.ReadyCallback() {
+            @Override public void onStreamReady(StreamPreloader.HotResult result) {
+                if (isFinishing()) return;
+                adoptHotResult(result);
+            }
+            @Override public void onAllFailed(String message) {
+                if (isFinishing()) return;
+                showChangeServerOverlay();
+            }
+        });
     }
 
     /** Seasons & Episodes Strip (works from BOTH Cinemeta AND TMDB Season API so EVERY series ALWAYS shows Seasons & Episodes!). */
@@ -3584,8 +3947,11 @@ public class PlayerActivity extends Activity {
                 // Re-open on active server for that episode
                 List<Sites.Site> sites = siteServerOptions();
                 if (!sites.isEmpty()) {
+                    String curUrl = String.valueOf(getIntent().getStringExtra("siteUrl"));
+                    int idx = 0;
+                    for (int i = 0; i < sites.size(); i++) if (sites.get(i).url.equals(curUrl)) { idx = i; break; }
                     getIntent().putExtra("season", s).putExtra("episode", n);
-                    switchToSiteServer(sites.get(0), 1);
+                    switchToSiteServer(sites.get(idx), idx + 1);
                 }
             }
         });
@@ -3813,9 +4179,14 @@ public class PlayerActivity extends Activity {
         if (current == this) current = null;
         scrobble("stop");
         if (getIntent().hasExtra("mime")) Iptv.saveHealth();
+        StreamPreloader.setStatusListener(null);
+        StreamPreloader.attachReadyCallback(null);
+        StreamPreloader.cancelAll();
         App.main.removeCallbacks(tick);
         App.main.removeCallbacks(debugTick);
         App.main.removeCallbacks(hideNotice);
+        App.main.removeCallbacks(ambientLoop);
+        if (rgbSampleBmp != null) { try { rgbSampleBmp.recycle(); } catch (Throwable ignored) { } rgbSampleBmp = null; }
         if (booster != null) { booster.release(); booster = null; }
         if (voices != null) { voices.release(); voices = null; }
         if (player != null) { player.release(); player = null; }

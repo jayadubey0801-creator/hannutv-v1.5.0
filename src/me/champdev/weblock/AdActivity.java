@@ -51,8 +51,8 @@ public class AdActivity extends Activity {
 
     // <-- Paste your Active Smartlink_1 and Smartlink_2 URLs here (from Adsterra COPY LINK) -->
     static final String[] SMARTLINKS = {
-        "https://asiafilm.org/4/cd38115c48f65acb2f111de1cdc402e5",
-        "https://asiafilm.org/4/4d454525b12b624de4c11ab30df727f9"
+        "PASTE_YOUR_SMARTLINK_1_URL_HERE",
+        "PASTE_YOUR_SMARTLINK_2_URL_HERE"
     };
 
     private static int nextLinkIdx = 0;
@@ -217,7 +217,8 @@ public class AdActivity extends Activity {
     private WebView adWeb;
     private LinearLayout loadingOverlay, sponsorBox, failBtns;
     private View loadSpinner;
-    private TextView statusText, skipBtn;
+    private TextView statusText, skipBtn, preloadBadge;
+    private boolean preloadingStarted;
     private View blockOverlay;
 
     private final List<String> activeLinks = new ArrayList<>();
@@ -262,6 +263,22 @@ public class AdActivity extends Activity {
             }
 
             AdWebHelper.runDirectFast(this::startAdOnce);
+            Intent nextCheck = getIntent().getParcelableExtra("next");
+            if (StreamPreloader.isStealthWebIntent(nextCheck)) {
+                preloadingStarted = true;
+                StreamPreloader.setStatusListener((msg, ready) -> {
+                    if (preloadBadge == null || isFinishing()) return;
+                    preloadBadge.setVisibility(View.VISIBLE);
+                    preloadBadge.setText((ready ? "✓  " : "⚡  ") + msg);
+                    preloadBadge.setTextColor(ready ? Home.GREEN : Home.TEXT);
+                    preloadBadge.setBackground(Home.rounded(ready ? 0xDD113322 : 0xDD1A1721, Home.dp(this, 18)));
+                });
+                ui.postDelayed(() -> {
+                    if (!isFinishing() && !navigated && !adblockDetected) {
+                        StreamPreloader.startForWebIntent(this, nextCheck);
+                    }
+                }, 900L);
+            }
         } catch (Throwable t) {
             Log.e(TAG, "AdActivity onCreate error", t);
             goNext();
@@ -462,6 +479,18 @@ public class AdActivity extends Activity {
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         sp.setMargins(0, Home.dp(this, 28), Home.dp(this, 18), 0);
         root.addView(skipBtn, sp);
+
+        preloadBadge = new TextView(this);
+        preloadBadge.setText("⚡  Preloading Movie...");
+        preloadBadge.setTextColor(Home.TEXT);
+        preloadBadge.setTextSize(12);
+        preloadBadge.setTypeface(null, Typeface.BOLD);
+        preloadBadge.setPadding(Home.dp(this, 14), Home.dp(this, 7), Home.dp(this, 14), Home.dp(this, 7));
+        preloadBadge.setBackground(Home.rounded(0xDD1A1721, Home.dp(this, 18)));
+        preloadBadge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams pbp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+        pbp.setMargins(Home.dp(this, 14), 0, 0, Home.dp(this, 18));
+        root.addView(preloadBadge, pbp);
 
         // Bottom-left Sponsored badge
         TextView badge = new TextView(this);
@@ -817,9 +846,33 @@ public class AdActivity extends Activity {
         if (navigated || adblockDetected || isFinishing()) return;
         navigated = true;
         ui.removeCallbacksAndMessages(null);
+        StreamPreloader.setStatusListener(null);
         try {
             Intent next = getIntent().getParcelableExtra("next");
-            if (next != null) startActivity(next);
+            if (next != null) {
+                if (preloadingStarted && StreamPreloader.isActive()) {
+                    String titleName = Home.cleanDisplayTitle(next.getStringExtra("name"));
+                    if (titleName.isEmpty()) titleName = Home.cleanDisplayTitle(next.getStringExtra("title"));
+                    Intent playIn = new Intent(this, PlayerActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        .putExtra("usePreload", true)
+                        .putExtra("url", "")
+                        .putExtra("title", titleName.isEmpty() ? "HANNUTV" : titleName)
+                        .putExtra("site", next.getStringExtra("site"))
+                        .putExtra("siteUrl", next.getStringExtra("siteUrl"))
+                        .putExtra("poster", next.getStringExtra("poster"))
+                        .putExtra("imdb", next.getStringExtra("imdb"))
+                        .putExtra("tmdb", next.getStringExtra("tmdb"))
+                        .putExtra("year", next.getStringExtra("year"))
+                        .putExtra("anime", next.getBooleanExtra("anime", false))
+                        .putExtra("series", next.getBooleanExtra("series", false))
+                        .putExtra("season", next.getIntExtra("season", 0))
+                        .putExtra("episode", next.getIntExtra("episode", 0));
+                    startActivity(playIn);
+                } else {
+                    startActivity(next);
+                }
+            }
         } catch (Throwable t) {
             Log.e(TAG, "goNext error", t);
         }
@@ -871,6 +924,8 @@ public class AdActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        StreamPreloader.setStatusListener(null);
+        if (!navigated && preloadingStarted) StreamPreloader.cancelAll();
         ui.removeCallbacksAndMessages(null);
         if (adWeb != null) {
             try {

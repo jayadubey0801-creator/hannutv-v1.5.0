@@ -980,4 +980,115 @@ final class HannuTmdb {
             });
         });
     }
+
+    /** Crisp native vector Share icon (3 connected nodes — replaces ic_p_forward "+10" icon on Share buttons!). */
+    static android.graphics.drawable.Drawable shareIcon(android.content.Context c, int color) {
+        int px = Home.dp(c, 18);
+        android.graphics.drawable.Drawable d = new android.graphics.drawable.Drawable() {
+            final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override public void draw(android.graphics.Canvas cv) {
+                android.graphics.Rect b = getBounds();
+                float w = b.width(), h = b.height();
+                if (w <= 0 || h <= 0) return;
+                p.setColor(color);
+                p.setStyle(android.graphics.Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(2f, w * 0.11f));
+                p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                float x1 = b.left + w * 0.22f, y1 = b.top + h * 0.50f;
+                float x2 = b.left + w * 0.76f, y2 = b.top + h * 0.22f;
+                float x3 = b.left + w * 0.76f, y3 = b.top + h * 0.78f;
+                cv.drawLine(x1, y1, x2, y2, p);
+                cv.drawLine(x1, y1, x3, y3, p);
+                p.setStyle(android.graphics.Paint.Style.FILL);
+                float r = w * 0.16f;
+                cv.drawCircle(x1, y1, r, p);
+                cv.drawCircle(x2, y2, r, p);
+                cv.drawCircle(x3, y3, r, p);
+            }
+            @Override public void setAlpha(int a) { p.setAlpha(a); }
+            @Override public void setColorFilter(android.graphics.ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        };
+        d.setBounds(0, 0, px, px);
+        return d;
+    }
+
+    /**
+     * Ultra-fast zero-allocation 8-Zone RGB Extractor for 0.1s (100ms) real-time Ambilight!
+     * Extracts independent vibrant colors from 8 perimeter cells of the live movie frame:
+     *   0: Top-Left, 1: Top-Center, 2: Top-Right, 3: Mid-Right,
+     *   4: Bottom-Right, 5: Bottom-Center, 6: Bottom-Left, 7: Mid-Left
+     */
+    static void extract8ZoneRgb(Bitmap bmp, int[] pxBuf, int[] outZones, float[] hsvTmp) {
+        if (bmp == null || bmp.isRecycled() || outZones == null || outZones.length < 8) return;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (w < 6 || h < 6 || pxBuf.length < w * h) return;
+        try { bmp.getPixels(pxBuf, 0, w, 0, 0, w, h); } catch (Throwable e) { return; }
+
+        // Trim outer 8% to skip baked-in letterbox black bars
+        int padX = Math.max(1, w / 12), padY = Math.max(1, h / 10);
+        int iw = Math.max(3, w - padX * 2), ih = Math.max(3, h - padY * 2);
+
+        // 8 perimeter cells in a 3x3 grid
+        int[][] cells = {
+            {0, 0}, {1, 0}, {2, 0}, {2, 1},
+            {2, 2}, {1, 2}, {0, 2}, {0, 1}
+        };
+
+        int fallback = 0;
+        boolean[] valid = new boolean[8];
+
+        for (int z = 0; z < 8; z++) {
+            int cx = cells[z][0], cy = cells[z][1];
+            int x0 = padX + (iw * cx) / 3, x1 = padX + (iw * (cx + 1)) / 3;
+            int y0 = padY + (ih * cy) / 3, y1 = padY + (ih * (cy + 1)) / 3;
+
+            double rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+            double rAll = 0, gAll = 0, bAll = 0;
+            int cntAll = 0;
+
+            for (int y = y0; y < y1; y++) {
+                int row = y * w;
+                for (int x = x0; x < x1; x++) {
+                    int c = pxBuf[row + x];
+                    int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+                    int sum = r + g + b;
+                    if (sum < 24) continue;
+                    rAll += r; gAll += g; bAll += b; cntAll++;
+                    Color.RGBToHSV(r, g, b, hsvTmp);
+                    // Heavily favor colorful/saturated pixels so RGB zones stay vibrant & distinct!
+                    double wgt = 0.08 + (hsvTmp[1] * hsvTmp[1]) * hsvTmp[2] * 4.0;
+                    rSum += r * wgt;
+                    gSum += g * wgt;
+                    bSum += b * wgt;
+                    wSum += wgt;
+                }
+            }
+
+            if (wSum > 0.25 && cntAll > 0) {
+                int rr = Math.min(255, Math.max(0, (int) Math.round(rSum / wSum)));
+                int gg = Math.min(255, Math.max(0, (int) Math.round(gSum / wSum)));
+                int bb = Math.min(255, Math.max(0, (int) Math.round(bSum / wSum)));
+                Color.RGBToHSV(rr, gg, bb, hsvTmp);
+                // Boost vividness so left/right RGB colors pop cleanly against dark UI
+                if (hsvTmp[1] > 0.08f) {
+                    hsvTmp[1] = Math.min(1.0f, Math.max(0.55f, hsvTmp[1] * 1.45f));
+                } else {
+                    // Subtle cool-warm tint for near-monochrome scenes based on average luma
+                    hsvTmp[1] = 0.35f;
+                }
+                hsvTmp[2] = Math.min(0.95f, Math.max(0.42f, hsvTmp[2] * 1.25f));
+                int col = Color.HSVToColor(hsvTmp);
+                outZones[z] = col;
+                valid[z] = true;
+                if (fallback == 0) fallback = col;
+            }
+        }
+
+        if (fallback != 0) {
+            for (int z = 0; z < 8; z++) {
+                if (!valid[z]) outZones[z] = fallback;
+            }
+        }
+    }
 }

@@ -80,6 +80,9 @@ public class TitleActivity extends Home {
     }
 
     @Override void build() {
+        if (bannerView != null && bannerView.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) bannerView.getParent()).removeView(bannerView);
+        }
         col.removeAllViews();
         firstCard = null;
         nextPage = null;
@@ -249,7 +252,9 @@ public class TitleActivity extends Home {
 
         TextView shareBtn = chip(v -> HannuTmdb.shareTitle(this, t.name, t.id, t.tmdb, t.series(), season, 0));
         shareBtn.setText("Share");
-        icon(shareBtn, R.drawable.ic_p_forward);
+        shareBtn.setCompoundDrawablesRelative(HannuTmdb.shareIcon(this, shareBtn.getCurrentTextColor()), null, null, null);
+        shareBtn.setCompoundDrawablePadding(dp(8));
+        shareBtn.setGravity(Gravity.CENTER_VERTICAL);
         buttons.addView(shareBtn);
 
         if (t.trailer.matches("[\\w-]{6,20}")) {

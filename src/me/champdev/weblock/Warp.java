@@ -173,13 +173,26 @@ final class Warp {
             return;
         }
         // Your own network never goes through WARP (it can't reach it): routers, NAS, local media servers
-        ProxyConfig cfg = new ProxyConfig.Builder().addProxyRule("127.0.0.1:" + port).bypassSimpleHostnames()
+        ProxyConfig.Builder pb = new ProxyConfig.Builder().addProxyRule("127.0.0.1:" + port).bypassSimpleHostnames()
             .addBypassRule("localhost").addBypassRule("127.0.0.0/8").addBypassRule("10.0.0.0/8")
             .addBypassRule("172.16.0.0/12").addBypassRule("192.168.0.0/16").addBypassRule("169.254.0.0/16").addBypassRule("*.local")
-            .addBypassRule("*bancadeltempoidea.org").addBypassRule("*highperformanceformat.com")
+            .addBypassRule("*highrevenueformat.com").addBypassRule("*bancadeltempoidea.org").addBypassRule("*highperformanceformat.com")
             .addBypassRule("*topcreativeformat.com").addBypassRule("*effectivegatecpm.com")
             .addBypassRule("*profitableratecpm.com").addBypassRule("*adsterra.com")
-            .addBypassRule("*hannutv.blogspot.com").addBypassRule("*asiafilm.org").addBypassRule("*auctionr.org").build();
+            .addBypassRule("*hannutv.blogspot.com").addBypassRule("*asiafilm.org").addBypassRule("*auctionr.org");
+        try {
+            for (String sl : HannuConfig.smartlinks()) {
+                String h = android.net.Uri.parse(sl).getHost();
+                if (h != null && !h.isEmpty()) pb.addBypassRule("*" + h);
+            }
+            for (String sl : AdActivity.SMARTLINKS) {
+                if (sl != null && sl.startsWith("http")) {
+                    String h = android.net.Uri.parse(sl).getHost();
+                    if (h != null && !h.isEmpty()) pb.addBypassRule("*" + h);
+                }
+            }
+        } catch (Throwable ignored) { }
+        ProxyConfig cfg = pb.build();
         ProxyController.getInstance().setProxyOverride(cfg, App.main::post, done);
     }
 

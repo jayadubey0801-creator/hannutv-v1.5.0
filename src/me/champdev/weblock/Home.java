@@ -358,6 +358,7 @@ public class Home extends Activity {
 
         intent.setData(null);   // consume once so rotation doesn't re-trigger
         Intent open = new Intent(this, TitleActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("id", id != null && !id.isEmpty() ? id : (tmdb != null ? "tmdb:" + tmdb : ""))
             .putExtra("tmdb", tmdb != null ? tmdb : "")
             .putExtra("type", ("tv".equalsIgnoreCase(type) || "series".equalsIgnoreCase(type)) ? "series" : "movie")

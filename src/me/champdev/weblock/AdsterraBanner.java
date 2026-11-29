@@ -19,16 +19,16 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Clean 320x50 Adsterra Banner engineered for BOTH Android Mobile & Android TV:
+ * High-Fill 320x50 Adsterra Banner engineered for BOTH Android Mobile & Android TV:
+ * - Uses proven highrevenueformat.com invoke.js primary with fast 1.6s + 3.2s multi-CDN fallbacks
+ * - Survives transient detach/reattach (TitleActivity.build() redraws) without destroying the WebView!
  * - Avoids clipToOutline & transparent WebView on Android TV (prevents Mali/Amlogic blank surface bug)
- * - Uses 1:1 CSS pixel viewport (useWideViewPort=false) so 320x50 fills the 320dp x 50dp slot cleanly
- * - Preserves device's real Chromium version (no Sec-CH-UA mismatch)
- * - Fast 2.0s auto-fallback from Anti-Adblock script to highperformanceformat.com invoke.js
  */
 final class AdsterraBanner {
     static final String KEY = "a39df283f6ad10c34e229e5715bceff5";
-    static final String PRIMARY_SRC = "https://bancadeltempoidea.org/22/a39df283f6ad10c34e229e5715bceff5";
-    static final String FALLBACK_SRC = "https://www.highperformanceformat.com/" + KEY + "/invoke.js";
+    static final String PRIMARY_SRC = "https://www.highrevenueformat.com/" + KEY + "/invoke.js";
+    static final String FALLBACK_1 = "https://www.highperformanceformat.com/" + KEY + "/invoke.js";
+    static final String FALLBACK_2 = "https://bancadeltempoidea.org/22/" + KEY;
     static final String BASE_URL = "https://hannutv.blogspot.com/";
 
     private static final String HTML = "<!DOCTYPE html><html><head>"
@@ -44,20 +44,20 @@ final class AdsterraBanner {
         + "<script type=\"text/javascript\">"
         + "atOptions={'key':'" + KEY + "','format':'iframe','height':50,'width':320,'params':{}};"
         + "</script>"
-        + "<script data-cfasync=\"false\" src=\"" + PRIMARY_SRC + "\" onerror=\"window.__fb&&window.__fb()\"></script>"
+        + "<script type=\"text/javascript\" src=\"" + PRIMARY_SRC + "\" onerror=\"window.__fb&&window.__fb(1)\"></script>"
         + "</div>"
         + "<script>"
-        + "window.__fbDone=false;"
-        + "window.__fb=function(){"
-        + "  if(window.__fbDone)return; window.__fbDone=true;"
-        + "  var s=document.createElement('script');"
-        + "  s.type='text/javascript';"
-        + "  s.src='" + FALLBACK_SRC + "';"
+        + "window.__fbStep=0;"
+        + "function __hasAd(){return !!document.querySelector('iframe,img,a,ins,object,embed');}"
+        + "window.__fb=function(n){"
+        + "  if(__hasAd()||window.__fbStep>=n)return; window.__fbStep=n;"
+        + "  var s=document.createElement('script'); s.type='text/javascript';"
+        + "  s.src=(n===1)?'" + FALLBACK_1 + "':'" + FALLBACK_2 + "';"
+        + "  if(n===1)s.onerror=function(){window.__fb(2);};"
         + "  (document.getElementById('slot')||document.body).appendChild(s);"
         + "};"
-        + "setTimeout(function(){"
-        + "  if(!document.querySelector('iframe,img,a,ins,object,embed')){window.__fb();}"
-        + "},2000);"
+        + "setTimeout(function(){if(!__hasAd())window.__fb(1);},1800);"
+        + "setTimeout(function(){if(!__hasAd())window.__fb(2);},3800);"
         + "</script>"
         + "</body></html>";
 
@@ -82,14 +82,13 @@ final class AdsterraBanner {
 
         FrameLayout box = new FrameLayout(ctx);
         box.setBackground(Home.rounded(Home.CARD, Home.dp(ctx, App.tv ? 4 : 10)));
-        // CRITICAL: Never setClipToOutline(true) around a hardware-accelerated WebView on Android TV GPUs
         if (!App.tv) box.setClipToOutline(true);
         box.setFocusable(false);
         wrap.addView(box, new LinearLayout.LayoutParams(Home.dp(ctx, 326), Home.dp(ctx, 56)));
 
         final boolean[] notified = {false};
+        final boolean[] loaded = {false};
 
-        // Opaque WebView sits at index 0; "HANNUTV Sponsored" label sits ON TOP until ad renders (then hides)
         TextView label = new TextView(ctx);
         label.setText("HANNUTV Sponsored");
         label.setTextColor(Home.MUTED);
@@ -99,7 +98,7 @@ final class AdsterraBanner {
 
         try {
             WebView wv = new WebView(ctx);
-            wv.setBackgroundColor(Home.CARD);   // Opaque background avoids TV GPU transparent-surface blank bug
+            wv.setBackgroundColor(Home.CARD);
             wv.setVisibility(View.VISIBLE);
             wv.setVerticalScrollBarEnabled(false);
             wv.setHorizontalScrollBarEnabled(false);
@@ -107,7 +106,6 @@ final class AdsterraBanner {
             wv.setFocusableInTouchMode(false);
             AdWebHelper.configureChromeLike(wv, true);
 
-            // Force 1:1 CSS px == dp so 320x50 banner always fills 320dp x 50dp cleanly on TV & Mobile
             WebSettings s = wv.getSettings();
             s.setUseWideViewPort(false);
             s.setLoadWithOverviewMode(false);
@@ -171,57 +169,76 @@ final class AdsterraBanner {
                     Runnable checkRender = new Runnable() {
                         int tries = 0;
                         @Override public void run() {
-                            if (!v.isAttachedToWindow()) return;
-                            v.evaluateJavascript(
-                                "(function(){"
-                                + "var els=document.querySelectorAll('iframe,img,ins,a,object,embed,canvas');"
-                                + "for(var i=0;i<els.length;i++){"
-                                + "  var r=els[i].getBoundingClientRect();"
-                                + "  if(r.width>=30&&r.height>=15) return 1;"
-                                + "}"
-                                + "var txt=((document.body&&document.body.innerText)||'').trim();"
-                                + "if(txt.length>15) return 1;"
-                                + "return 0;})()",
-                                res -> {
-                                    if ("1".equals(res)) {
-                                        label.setVisibility(View.GONE);
-                                        v.invalidate();
-                                        if (!notified[0] && onAdLoaded != null) {
-                                            notified[0] = true;
-                                            onAdLoaded.run();
+                            if (!v.isAttachedToWindow()) {
+                                if (++tries < 20) App.main.postDelayed(this, 600);
+                                return;
+                            }
+                            try {
+                                v.evaluateJavascript(
+                                    "(function(){"
+                                    + "var els=document.querySelectorAll('iframe,img,ins,a,object,embed,canvas');"
+                                    + "for(var i=0;i<els.length;i++){"
+                                    + "  var r=els[i].getBoundingClientRect();"
+                                    + "  if(r.width>=30&&r.height>=15) return 1;"
+                                    + "}"
+                                    + "var txt=((document.body&&document.body.innerText)||'').trim();"
+                                    + "if(txt.length>15) return 1;"
+                                    + "return 0;})()",
+                                    res -> {
+                                        if ("1".equals(res)) {
+                                            label.setVisibility(View.GONE);
+                                            v.invalidate();
+                                            if (!notified[0] && onAdLoaded != null) {
+                                                notified[0] = true;
+                                                onAdLoaded.run();
+                                            }
+                                        } else if (++tries < 20) {
+                                            App.main.postDelayed(this, 600);
                                         }
-                                    } else if (++tries < 14) {
-                                        v.postDelayed(this, 600);
-                                    }
-                                });
+                                    });
+                            } catch (Throwable ignored) { }
                         }
                     };
-                    v.postDelayed(checkRender, 400);
+                    App.main.postDelayed(checkRender, 450);
                 }
             });
 
             box.addView(wv, new FrameLayout.LayoutParams(Home.dp(ctx, 320), Home.dp(ctx, 50), Gravity.CENTER));
             box.addView(label, new FrameLayout.LayoutParams(Home.dp(ctx, 320), Home.dp(ctx, 50), Gravity.CENTER));
 
+            // Deferred destroy: survives transient re-parenting during TitleActivity.build() redraws!
+            final Runnable[] pendingDestroy = {null};
             wv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                @Override public void onViewAttachedToWindow(View v) { }
-                @Override public void onViewDetachedFromWindow(View v) {
-                    try {
-                        wv.stopLoading();
-                        wv.setWebViewClient(new WebViewClient());
-                        wv.setWebChromeClient(null);
-                        wv.destroy();
-                    } catch (Throwable ignored) { }
+                @Override public void onViewAttachedToWindow(View v) {
+                    if (pendingDestroy[0] != null) {
+                        App.main.removeCallbacks(pendingDestroy[0]);
+                        pendingDestroy[0] = null;
+                    }
+                    if (!loaded[0]) {
+                        loaded[0] = true;
+                        App.main.post(() -> {
+                            if (!wv.isAttachedToWindow()) return;
+                            try {
+                                wv.onResume();
+                                wv.resumeTimers();
+                                wv.loadDataWithBaseURL(BASE_URL, HTML, "text/html", "UTF-8", null);
+                            } catch (Throwable ignored) { }
+                        });
+                    }
                 }
-            });
-
-            AdWebHelper.runDirectFast(() -> {
-                if (!wv.isAttachedToWindow()) return;
-                try {
-                    wv.onResume();
-                    wv.resumeTimers();
-                    wv.loadDataWithBaseURL(BASE_URL, HTML, "text/html", "UTF-8", null);
-                } catch (Throwable ignored) { }
+                @Override public void onViewDetachedFromWindow(View v) {
+                    if (pendingDestroy[0] != null) App.main.removeCallbacks(pendingDestroy[0]);
+                    pendingDestroy[0] = () -> {
+                        if (wv.isAttachedToWindow()) return;
+                        try {
+                            wv.stopLoading();
+                            wv.setWebViewClient(new WebViewClient());
+                            wv.setWebChromeClient(null);
+                            wv.destroy();
+                        } catch (Throwable ignored) { }
+                    };
+                    App.main.postDelayed(pendingDestroy[0], 2500);
+                }
             });
         } catch (Throwable ignored) {
             box.addView(label, new FrameLayout.LayoutParams(-1, -1));

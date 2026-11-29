@@ -127,7 +127,7 @@ public class WebActivity extends Activity {
     String spatnav, frameHook;
     Pointer pointer;
     final Sniffer sniffer = new Sniffer(this::onSeen, this::onStream);
-    boolean resumed;
+    boolean resumed, playerLaunched;
     // The native player lists these (found on the page when a stream starts) and asks us to press one
     static WebActivity active;
     final java.util.Map<String, String[]> servers = new java.util.LinkedHashMap<>(), qualities = new java.util.LinkedHashMap<>(), audios = new java.util.LinkedHashMap<>();
@@ -733,8 +733,14 @@ public class WebActivity extends Activity {
     final Runnable waitedHandoff = () -> { handoffWaiting = false; if (resumed && !isFinishing() && !holdForEpisode && sniffer.best() != null) playNative(); };
 
     void playNative() {
+        if (playerLaunched || isFinishing() || isDestroyed()) return;
+        if (PlayerActivity.current != null && !PlayerActivity.current.isFinishing()) return;
         Sniffer.Hit h = sniffer.lastSeen();   // also the stream held back by a switch that did not happen
         if (h == null) { toast(App.t(R.string.web_no_video)); return; }
+        playerLaunched = true;
+        App.main.removeCallbacks(openingGiveUp);
+        App.main.removeCallbacks(waitedHandoff);
+        handoffWaiting = false;
         sniffer.handedOff(h);
         if (fullscreen != null) chrome.onHideCustomView();
         // The CDN trusts the page that embedded the player, so replay what the WebView sent for the stream (Referer, Origin)
@@ -753,6 +759,7 @@ public class WebActivity extends Activity {
         String posterOut = in.getStringExtra("poster");
         if (posterOut == null || posterOut.isEmpty()) posterOut = lastPoster;
         startActivityForResult(PlayerActivity.open(this, h.url, h.dash, hd, sniffer.subtitles(), cleanName.isEmpty() ? "HANNUTV" : cleanName)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("pageTitle", String.valueOf(web.getTitle())).putExtra("pageUrl", String.valueOf(web.getUrl())).putExtra("site", site)
             .putExtra("siteUrl", siteUrl).putExtra("image", lastPoster).putExtra("poster", posterOut)
             .putExtra("imdb", in.getStringExtra("imdb")).putExtra("tmdb", in.getStringExtra("tmdb"))
@@ -1125,6 +1132,7 @@ public class WebActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         if (req == REQ_PLAY) {
+            playerLaunched = false;
             // Back from the player: offer the way back (a server switch keeps the page going, it is about to load the new stream)
             // The episode the catalog opened may not be the one picked on the site from here on
             if (pendingEpisode == null) {
@@ -1246,14 +1254,16 @@ public class WebActivity extends Activity {
     }
 
     void fail(String note) {
-        if (isFinishing()) return;
+        if (isFinishing() || playerLaunched || (PlayerActivity.current != null && !PlayerActivity.current.isFinishing())) return;
         if (stealthMode) {
             App.main.removeCallbacks(openingGiveUp);
             if (!App.tv) {
                 Intent in = getIntent();
                 String cleanName = Home.cleanDisplayTitle(in.getStringExtra("name"));
                 if (cleanName.isEmpty()) cleanName = Home.cleanDisplayTitle(History.cleanTitle(String.valueOf(web.getTitle()), String.valueOf(site)));
+                playerLaunched = true;
                 Intent failedPlayer = new Intent(this, PlayerActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     .putExtra("serverFailed", true)
                     .putExtra("url", "")
                     .putExtra("title", cleanName.isEmpty() ? "HANNUTV" : cleanName)
