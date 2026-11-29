@@ -79,12 +79,12 @@ import java.util.Map;
  */
 final class StreamPreloader {
     private static final String TAG = "StreamPreloader";
-    private static final long AUTO_SERVER_TIMEOUT_MS = 13500L;
-    private static final long AUTO_SEARCH_TIMEOUT_MS = 15000L;
-    private static final long MANUAL_SERVER_TIMEOUT_MS = 28000L;
-    private static final long MANUAL_SEARCH_TIMEOUT_MS = 30000L;
-    private static final long PAGE_CLICK_TIMEOUT_MS = 18000L;
-    private static final long EXO_STALL_TIMEOUT_MS = 9500L;
+    private static final long AUTO_SERVER_TIMEOUT_MS = 10500L;
+    private static final long AUTO_SEARCH_TIMEOUT_MS = 13000L;
+    private static final long MANUAL_SERVER_TIMEOUT_MS = 24000L;
+    private static final long MANUAL_SEARCH_TIMEOUT_MS = 26000L;
+    private static final long PAGE_CLICK_TIMEOUT_MS = 14000L;
+    private static final long EXO_STALL_TIMEOUT_MS = 8500L;
     private static final int MAX_AUTO_SERVERS = 14;
 
     /** Only block pure pop-under/ad-network hosts in hidden extraction WebView (NEVER block embed player CDNs/workers!). */
@@ -122,9 +122,11 @@ final class StreamPreloader {
         + "var abs=function(u){try{return new URL(u,location.href).href;}catch(e){return '';}};"
         + "var norm=function(s){return (s||'').replace(/[\u2713\u2714\u2705\u25BC\u25B2\u25B6\u203A\u2039\u2192\u2190\u2022]/g,' ').replace(/\\s+/g,' ').trim();};"
         + "var LANG_RE=/\\b(hindi|hin|tamil|tam|telugu|tel|malayalam|mal|kannada|kan|bengali|ben|marathi|punjabi|gujarati|urdu|english|eng|original|orig|dual[\\s-]*audio|multi[\\s-]*(lang|audio)|dubbed|dub|subbed|sub|japanese|jpn|korean|kor|spanish|esp|french|russian|arabic|indonesian|turkish|italian|german|portuguese)\\b/i;"
+        + "var WORLD_SUB_RE=/^(arabic|bengali|bulgarian|chinese|croatian|czech|danish|dutch|estonian|finnish|french|german|greek|hebrew|hungarian|indonesian|italian|japanese|korean|latvian|lithuanian|malay|norwegian|persian|polish|portuguese(\\s*\\([^)]*\\))?|romanian|russian|serbian|slovak|slovenian|spanish(\\s*\\([^)]*\\))?|swedish|thai|turkish|ukrainian|vietnamese)$/i;"
         + "var QUAL_RE=/^(auto|hd|sd|uhd|fhd|4k|8k|\\d{3,4}p(\\s*\\d*fps)?)$/i;"
-        + "var BAD_RE=/^(play|pause|stop|mute|unmute|volume|fullscreen|exit fullscreen|pip|picture|cast|airplay|back|close|cancel|ok|done|apply|reset|share|download|download app|next|prev|previous|forward|rewind|skip|skip intro|lock|unlock|report|help|info|about|home|search|login|sign in|sign up|register|subscribe|settings|speed|normal|skip interval|volume boost|video|fit|fill|stretch|off|on|cc|captions|subtitles|subtitle|enable|disable|telegram|discord|whatsapp|facebook|twitter|install|open app|activate windows|having server issues.*|go to settings.*|\\d+:\\d+.*|\\d+s|\\d+(\\.\\d+)?x)$/i;"
-        + "var OUTER_GHOST=/^(embed|direct|nflix|premium|mega|alpha|vidrift|vidstuck|vidqueen|vidly|cinezo|hindi 2|flix|servers?)$/i;"
+        + "var BAD_RE=/^(play|pause|stop|mute|unmute|volume|fullscreen|exit fullscreen|pip|picture|cast|airplay|back|close|cancel|ok|done|apply|reset|share|download|download app|next|prev|previous|forward|rewind|skip|skip intro|lock|unlock|report|help|info|about|home|search|login|sign in|sign up|register|subscribe|settings|speed|normal|skip interval|volume boost|video|fit|fill|stretch|off|on|cc|captions|subtitles|subtitle|enable|disable|telegram|discord|whatsapp|facebook|twitter|install|open app|activate windows|having server issues.*|go to settings.*|external subtitles?|upload subtitles?|add subtitles?|default|none|\\u2014|--|-|provider|cinematic.*|theatrical.*|up to \\d+p|\\d+:\\d+.*|\\d+s|\\d+(\\.\\d+)?x)$/i;"
+        + "var TOOLBAR_RE=/^(quality|server|servers|subtitles?|captions?|audio|provider|source|sources|settings|speed|video|skip|auto)\\s*([\\u00B7:\\-]\\s*.*)?$/i;"
+        + "var OUTER_GHOST=/^(embed|direct|nflix|premium|mega|alpha|vidrift|vidstuck|vidqueen|vidly|cinezo|hindi 2|flix)$/i;"
         + "var classify=function(t){"
         + "  if(!t||t.length<7)return null;"
         + "  var s=t.trimStart();"
@@ -155,9 +157,9 @@ final class StreamPreloader {
         + "    var data=JSON.parse(s);"
         + "    var found=[],seen={};"
         + "    var walk=function(node,depth,parentName){"
-        + "      if(!node||depth>5||found.length>=32)return;"
+        + "      if(!node||depth>5||found.length>=28)return;"
         + "      if(Array.isArray(node)){"
-        + "        for(var i=0;i<node.length&&found.length<32;i++)walk(node[i],depth+1,parentName);"
+        + "        for(var i=0;i<node.length&&found.length<28;i++)walk(node[i],depth+1,parentName);"
         + "        return;"
         + "      }"
         + "      if(typeof node!=='object')return;"
@@ -169,7 +171,7 @@ final class StreamPreloader {
         + "        if(lg&&lbl&&lbl.toLowerCase().indexOf(String(lg).toLowerCase())<0)lbl=lg+' \u00B7 '+lbl;"
         + "        if(q&&lbl&&lbl.toLowerCase().indexOf(String(q).toLowerCase())<0)lbl=lbl+' '+q;"
         + "        lbl=norm(String(lbl));"
-        + "        if(lbl&&lbl.length>=2&&lbl.length<=48&&!seen[u]){"
+        + "        if(lbl&&lbl.length>=2&&lbl.length<=48&&!BAD_RE.test(lbl)&&!TOOLBAR_RE.test(lbl)&&!seen[u]){"
         + "          seen[u]=1;"
         + "          var m=/\\.mpd(\\?|$)/i.test(u)?'dash':(/\\.mp4(\\?|$)/i.test(u)?'mp4':'hls');"
         + "          var k=QUAL_RE.test(lbl)?'q':(LANG_RE.test(lbl)?'a':'s');"
@@ -177,9 +179,9 @@ final class StreamPreloader {
         + "        }"
         + "      }"
         + "      var keys=Object.keys(node);"
-        + "      for(var j=0;j<keys.length&&found.length<32;j++){"
+        + "      for(var j=0;j<keys.length&&found.length<28;j++){"
         + "        var ky=keys[j],val=node[ky];"
-        + "        if(val&&typeof val==='object')walk(val,depth+1,typeof node.name==='string'?node.name:(typeof node.title==='string'?node.title:ky));"
+        + "        if(val&&typeof val==='object'&&!/subtitles?|captions?|tracks/i.test(ky))walk(val,depth+1,typeof node.name==='string'?node.name:(typeof node.title==='string'?node.title:ky));"
         + "      }"
         + "    };"
         + "    walk(data,0,'');"
@@ -208,7 +210,7 @@ final class StreamPreloader {
         + "            if(!txt||txt.length>1500000)return;"
         + "            var c=classify(txt);"
         + "            if(c){report(fu,c.m,c.p);return;}"
-        + "            if(!isTop||/ghostflix/i.test(location.host))extractApiJson(txt);"
+        + "            if(!isTop)extractApiJson(txt);"
         + "          }).catch(function(){});"
         + "        }catch(e){}"
         + "      }).catch(function(){});"
@@ -227,7 +229,7 @@ final class StreamPreloader {
         + "        if(!txt||txt.length>1500000)return;"
         + "        var c=classify(txt);"
         + "        if(c){report(this.responseURL||this.__hgU,c.m,c.p);return;}"
-        + "        if(!isTop||/ghostflix/i.test(location.host))extractApiJson(txt);"
+        + "        if(!isTop)extractApiJson(txt);"
         + "      }catch(e){}"
         + "    });"
         + "    return oSend.apply(this,arguments);"
@@ -305,43 +307,62 @@ final class StreamPreloader {
         + "};"
         + "var secKind=function(t){"
         + "  var s=norm(t).toLowerCase();"
-        + "  if(!s||s.length>32)return '';"
+        + "  if(!s||s.length>34)return '';"
         + "  if(/^(server|servers|mirror|mirrors|provider|providers|host|hosts|stream|streams|backup|backups)(\\s*\\(?\\d+\\)?)?$/.test(s))return 's';"
-        + "  if(/^(source|sources|audio|audios|language|languages|dub|dubs|sound|track|tracks|audio\\s*tracks?)(\\s*\\(?\\d+\\)?)?$/.test(s))return 'a';"
+        + "  if(/^(source|sources|audio|audios|audio\\s*tracks?|dub|dubs|dubbed|sound|languages?|audio\\s*languages?)(\\s*\\(?\\d+\\)?)?$/.test(s))return 'a';"
         + "  if(/^(quality|qualities|resolution|resolutions|video\\s*quality)$/.test(s))return 'q';"
-        + "  if(/^(subtitle|subtitles|caption|captions|cc|text|speed|playback|skip|volume|video|appearance|font|settings)$/.test(s))return 'x';"
+        + "  if(/^(subtitle|subtitles|caption|captions|cc|text|speed|playback|skip|skip\\s*interval|volume|volume\\s*boost|video|appearance|font|settings|external\\s*subtitles?)$/.test(s))return 'x';"
         + "  return '';"
+        + "};"
+        + "var isSubContainer=function(el){"
+        + "  try{"
+        + "    var cur=el;"
+        + "    for(var d=0;d<4&&cur&&cur!==document.body;d++){"
+        + "      if(cur.__hgSubZone)return true;"
+        + "      var txt=cur.innerText||'';"
+        + "      if(/external\\s*subtitles|upload\\s*subtitle|subtitle\\s*settings|caption\\s*settings/i.test(txt))return true;"
+        + "      var kids=cur.querySelectorAll('button,[role=menuitem],[role=option],li');"
+        + "      if(kids.length>=6&&kids.length<=60){"
+        + "        var wHits=0;"
+        + "        for(var i=0;i<kids.length;i++){if(WORLD_SUB_RE.test(cleanItemText(kids[i])))wHits++;}"
+        + "        if(wHits>=5)return true;"
+        + "      }"
+        + "      cur=cur.parentElement;"
+        + "    }"
+        + "  }catch(e){}"
+        + "  return false;"
         + "};"
         + "var skipOuter=function(el){"
         + "  if(!isTop)return false;"
-        + "  var hasFrame=false;"
         + "  var fs=document.querySelectorAll('iframe');"
-        + "  for(var i=0;i<fs.length;i++){var r=fs[i].getBoundingClientRect();if(r.width>=200&&r.height>=120){hasFrame=true;break;}}"
-        + "  if(hasFrame)return true;"
+        + "  for(var i=0;i<fs.length;i++){var r=fs[i].getBoundingClientRect();if(r.width>=200&&r.height>=120)return true;}"
         + "  var rc=el.getBoundingClientRect();"
-        + "  var lb=cleanItemText(el);"
-        + "  if(rc.top<72&&OUTER_GHOST.test(lb))return true;"
+        + "  if(rc.top<78)return true;"
+        + "  if(OUTER_GHOST.test(cleanItemText(el)))return true;"
         + "  return false;"
         + "};"
         + "var hgCollect=function(gen,openerEl){"
         + "  try{"
         + "    if(isTop){"
         + "      var fs=document.querySelectorAll('iframe');"
-        + "      for(var fi=0;fi<fs.length;fi++){var fr=fs[fi].getBoundingClientRect();if(fr.width>=200&&fr.height>=120)return;}"
+        + "      for(var fi=0;fi<fs.length;fi++){var fr=fs[fi].getBoundingClientRect();if(fr.width>=200&&fr.height>=120)return 0;}"
         + "    }"
         + "    var out=[],dedup={};"
         + "    var addItem=function(el,kind,label,on,sel,optVal){"
         + "      label=norm(label);"
-        + "      if(!label||label.length<2||label.length>52||BAD_RE.test(label))return;"
-        + "      if(skipOuter(el))return;"
+        + "      if(!label||label.length<2||label.length>52)return;"
+        + "      if(BAD_RE.test(label)||TOOLBAR_RE.test(label)||OUTER_GHOST.test(label))return;"
+        + "      if(skipOuter(el)||isSubContainer(el))return;"
+        + "      if(kind==='a'&&WORLD_SUB_RE.test(label))return;"
         + "      if(kind==='s'&&QUAL_RE.test(label))kind='q';"
+        + "      if(kind==='q'&&!QUAL_RE.test(label))return;"
         + "      var dk=kind+'|'+label.toLowerCase();"
         + "      if(dedup[dk])return;"
         + "      dedup[dk]=1;"
         + "      var k='hg:'+FID+':'+kind+':'+label.toLowerCase().replace(/[^a-z0-9]+/g,'_').slice(0,28);"
         + "      window.__hgMap[k]={el:el,label:label,kind:kind,opener:openerEl||null,sel:sel||null,optVal:optVal||''};"
         + "      out.push({k:k,label:label,kind:kind,on:!!on});"
-        + "      if(kind==='s'&&LANG_RE.test(label)){"
+        + "      if(kind==='s'&&LANG_RE.test(label)&&!WORLD_SUB_RE.test(label)){"
         + "        var ak='a|'+label.toLowerCase();"
         + "        if(!dedup[ak]){"
         + "          dedup[ak]=1;"
@@ -356,13 +377,21 @@ final class StreamPreloader {
         + "      var hd=heads[h];"
         + "      if(!isVis(hd)||hd.children.length>2)continue;"
         + "      var sk=secKind(hd.textContent||'');"
-        + "      if(!sk||sk==='x')continue;"
+        + "      if(!sk)continue;"
         + "      var container=hd.parentElement;"
         + "      if(!container)continue;"
         + "      var sibs=container.children;"
         + "      var startIdx=-1;"
         + "      for(var si=0;si<sibs.length;si++){if(sibs[si]===hd){startIdx=si;break;}}"
         + "      if(startIdx<0)continue;"
+        + "      if(sk==='x'){"
+        + "        for(var xi=startIdx+1;xi<sibs.length;xi++){"
+        + "          var xsib=sibs[xi];"
+        + "          if(xsib.children.length<=2&&secKind(xsib.textContent||'')&&secKind(xsib.textContent||'')!=='x')break;"
+        + "          xsib.__hgSubZone=1;"
+        + "        }"
+        + "        continue;"
+        + "      }"
         + "      var collectedInSec=0;"
         + "      for(var ni=startIdx+1;ni<sibs.length;ni++){"
         + "        var sib=sibs[ni];"
@@ -391,18 +420,19 @@ final class StreamPreloader {
         + "          if(!isVis(ge)||ge===hd||ge.contains(hd))continue;"
         + "          if(ge.children.length<=2&&secKind(ge.textContent||''))continue;"
         + "          var glb=cleanItemText(ge);"
-        + "          if(glb&&glb.length>=2&&glb.length<=52&&!BAD_RE.test(glb))addItem(ge,sk,glb,isActiveEl(ge),null,null);"
+        + "          if(glb&&glb.length>=2&&glb.length<=52)addItem(ge,sk,glb,isActiveEl(ge),null,null);"
         + "        }"
         + "      }"
         + "    }"
         + "    var sels=document.querySelectorAll('select');"
         + "    for(var sl=0;sl<sels.length;sl++){"
-        + "      var sel=sels[sl];if(!isVis(sel)||sel.options.length<2)continue;"
-        + "      var skSel='s',lHits=0,qHits=0;"
+        + "      var sel=sels[sl];if(!isVis(sel)||sel.options.length<2||isSubContainer(sel))continue;"
+        + "      var skSel='s',lHits=0,qHits=0,wHits=0;"
         + "      for(var oi=0;oi<sel.options.length;oi++){"
         + "        var ot=norm(sel.options[oi].textContent||'');"
-        + "        if(LANG_RE.test(ot))lHits++;if(QUAL_RE.test(ot))qHits++;"
+        + "        if(LANG_RE.test(ot))lHits++;if(QUAL_RE.test(ot))qHits++;if(WORLD_SUB_RE.test(ot))wHits++;"
         + "      }"
+        + "      if(wHits>=5)continue;"
         + "      if(qHits>=sel.options.length-1)skSel='q';else if(lHits>=1)skSel='a';"
         + "      for(var oi2=0;oi2<sel.options.length;oi2++){"
         + "        var opt=sel.options[oi2];"
@@ -411,22 +441,20 @@ final class StreamPreloader {
         + "    }"
         + "    var btns=document.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option],[role=tab],li');"
         + "    for(var bi=0;bi<btns.length;bi++){"
-        + "      var b=btns[bi];if(!isVis(b))continue;"
+        + "      var b=btns[bi];if(!isVis(b)||isSubContainer(b))continue;"
         + "      var bl=cleanItemText(b);"
-        + "      if(!bl||bl.length<2||bl.length>46||BAD_RE.test(bl))continue;"
-        + "      if(LANG_RE.test(bl)&&!/subtitle|caption/i.test(bl)){"
-        + "        var parentTxt=norm((b.parentElement&&b.parentElement.previousElementSibling&&b.parentElement.previousElementSibling.textContent)||'').toLowerCase();"
-        + "        if(parentTxt.indexOf('subtitle')<0&&parentTxt.indexOf('caption')<0){"
-        + "          addItem(b,/falcon|raven|owl|sealx|alice|mongo|elite|fogs|als|server/i.test(bl)?'s':'a',bl,isActiveEl(b),null,null);"
-        + "        }"
-        + "      }else if(/^(server|mirror|source|stream|provider|orion|vela|titan|atlas|lyra|sealx|alice|mongo|elite|fogs|als|prism|comet|flux|edge|alpha|beta|gamma|delta|omega|hydra|viper|nova|apex|turbo|fast|backup|main)\\b/i.test(bl)){"
+        + "      if(!bl||bl.length<2||bl.length>46||BAD_RE.test(bl)||TOOLBAR_RE.test(bl)||OUTER_GHOST.test(bl))continue;"
+        + "      if(/^(server|mirror|source|stream|orion|vela|titan|atlas|lyra|sealx|alice|mongo|elite|fogs|als|prism|comet|flux|nimbus|edge|beta|gamma|delta|omega|hydra|viper|nova|apex|turbo|fast|backup|main)\\b/i.test(bl)){"
         + "        addItem(b,'s',bl,isActiveEl(b),null,null);"
+        + "      }else if(/\\b(hindi|tamil|telugu|malayalam|kannada|punjabi|marathi|dual[\\s-]*audio|multi[\\s-]*lang|dubbed|dub)\\b/i.test(bl)&&!/subtitle|caption/i.test(bl)){"
+        + "        addItem(b,/falcon|raven|owl|sealx|alice|mongo|elite|fogs|als|1080p|720p/i.test(bl)?'s':'a',bl,isActiveEl(b),null,null);"
         + "      }"
         + "    }"
         + "    if(out.length&&window.AnantPlay&&AnantPlay.hgMenus){"
         + "      AnantPlay.hgMenus(JSON.stringify(out),gen||0,FID);"
         + "    }"
-        + "  }catch(e){}"
+        + "    return out.length;"
+        + "  }catch(e){return 0;}"
         + "};"
         + "var findTriggers=function(){"
         + "  var trigs=[],seen=[];"
@@ -436,25 +464,31 @@ final class StreamPreloader {
         + "    var r=e.getBoundingClientRect();"
         + "    if(r.width>260||r.height>90)continue;"
         + "    var meta=norm((e.textContent||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.getAttribute('title')||'')+' '+(e.getAttribute('data-tooltip')||'')+' '+(e.className||'')).toLowerCase();"
-        + "    if(/play|pause|mute|volume|fullscreen|pip|cast|back|close|share|download|next|prev|forward|rewind|skip|lock|report|home|search|subtitle only/.test(meta)&&!/audio|quality|server|source|settings/.test(meta))continue;"
+        + "    if(/subtitle|caption|\\bcc\\b/.test(meta))continue;"
+        + "    if(/play|pause|mute|volume|fullscreen|pip|cast|back|close|share|download|next|prev|forward|rewind|skip|lock|report|home|search/.test(meta)&&!/quality|server|source|settings|audio|dub/.test(meta))continue;"
         + "    var score=0;"
-        + "    if(/\\b(quality|server|servers|source|sources|cloud|mirror|provider)\\b/.test(meta))score+=10;"
-        + "    if(/\\b(audio|language|lang|dub|sound|track|audio & subtitles)\\b/.test(meta))score+=9;"
+        + "    if(/\\b(server|servers|cloud|mirror|provider)\\b/.test(meta))score+=12;"
+        + "    if(/\\b(quality)\\b/.test(meta))score+=10;"
+        + "    if(/\\b(source|sources|audio|language|dub)\\b/.test(meta))score+=9;"
         + "    if(/\\b(settings|gear|cog|layers|list|menu)\\b/.test(meta))score+=6;"
         + "    if(score>0&&seen.indexOf(e)<0){seen.push(e);trigs.push({el:e,sc:score});}"
         + "  }"
         + "  trigs.sort(function(a,b){return b.sc-a.sc;});"
-        + "  return trigs.slice(0,3).map(function(x){return x.el;});"
+        + "  return trigs.slice(0,2).map(function(x){return x.el;});"
         + "};"
         + "var hgProbe=function(gen){"
         + "  try{"
-        + "    hgCollect(gen,null);"
+        + "    var already=hgCollect(gen,null);"
         + "    if(isTop){"
         + "      var fs=document.querySelectorAll('iframe');"
         + "      for(var fi=0;fi<fs.length;fi++){try{fs[fi].contentWindow.postMessage({fp:'hgscan',gen:gen},'*');}catch(e){}}"
         + "      if(fs.length>0)return;"
         + "    }"
         + "    var trigs=findTriggers();"
+        + "    if(!trigs.length||already>=6){"
+        + "      if(window.AnantPlay&&AnantPlay.hgScanDone)AnantPlay.hgScanDone(gen||0);"
+        + "      return;"
+        + "    }"
         + "    var idx=0;"
         + "    var step=function(){"
         + "      if(idx>=trigs.length){"
@@ -464,12 +498,12 @@ final class StreamPreloader {
         + "      var t=trigs[idx++];"
         + "      try{if(t&&t.isConnected&&isVis(t))t.click();}catch(e){}"
         + "      setTimeout(function(){"
-        + "        hgCollect(gen,t);"
+        + "        var got=hgCollect(gen,t);"
+        + "        if(got>=3){if(window.AnantPlay&&AnantPlay.hgScanDone)AnantPlay.hgScanDone(gen||0);return;}"
         + "        setTimeout(step,180);"
-        + "      },360);"
+        + "      },380);"
         + "    };"
-        + "    if(trigs.length)setTimeout(step,180);"
-        + "    else if(window.AnantPlay&&AnantPlay.hgScanDone)AnantPlay.hgScanDone(gen||0);"
+        + "    setTimeout(step,160);"
         + "  }catch(e){}"
         + "};"
         + "var fireClick=function(el){"
@@ -480,11 +514,11 @@ final class StreamPreloader {
         + "  var want=norm(label).toLowerCase();"
         + "  var els=document.querySelectorAll('button,[role=menuitem],[role=menuitemradio],[role=option],[role=radio],li,div,span');"
         + "  for(var i=0;i<els.length;i++){"
-        + "    var e=els[i];if(!isVis(e)||e.children.length>5)continue;"
+        + "    var e=els[i];if(!isVis(e)||e.children.length>5||isSubContainer(e))continue;"
         + "    if(cleanItemText(e).toLowerCase()===want)return e;"
         + "  }"
         + "  for(var j=0;j<els.length;j++){"
-        + "    var e2=els[j];if(!isVis(e2)||e2.children.length>4)continue;"
+        + "    var e2=els[j];if(!isVis(e2)||e2.children.length>4||isSubContainer(e2))continue;"
         + "    var t2=cleanItemText(e2).toLowerCase();"
         + "    if(t2&&want&&(t2.indexOf(want)>=0||want.indexOf(t2)>=0))return e2;"
         + "  }"
@@ -495,6 +529,7 @@ final class StreamPreloader {
         + "    if(isTop){"
         + "      var fs=document.querySelectorAll('iframe');"
         + "      for(var fi=0;fi<fs.length;fi++){try{fs[fi].contentWindow.postMessage({fp:'hgclick',k:k,kind:kind,label:label},'*');}catch(e){}}"
+        + "      if(fs.length>0)return;"
         + "    }"
         + "    var rec=window.__hgMap[k];"
         + "    if(!rec&&label){"
@@ -506,7 +541,7 @@ final class StreamPreloader {
         + "      rec.sel.value=rec.optVal;"
         + "      rec.sel.dispatchEvent(new Event('input',{bubbles:true}));"
         + "      rec.sel.dispatchEvent(new Event('change',{bubbles:true}));"
-        + "      setTimeout(function(){hgCollect(0,null);},900);"
+        + "      setTimeout(function(){hgCollect(0,null);},850);"
         + "      return;"
         + "    }"
         + "    var doTap=function(target){"
@@ -522,7 +557,7 @@ final class StreamPreloader {
         + "          for(var i=0;i<kids.length;i++){"
         + "            var kd=kids[i];if(kd===target||!isVis(kd))continue;"
         + "            var kt=cleanItemText(kd);"
-        + "            if(!kt||BAD_RE.test(kt))continue;"
+        + "            if(!kt||BAD_RE.test(kt)||TOOLBAR_RE.test(kt))continue;"
         + "            if(!pick)pick=kd;"
         + "            if(/hindi/i.test(kt)&&/1080/i.test(kt)){pick=kd;break;}"
         + "            if(/hindi/i.test(kt)&&!/hindi/i.test(cleanItemText(pick)))pick=kd;"
@@ -539,7 +574,7 @@ final class StreamPreloader {
         + "      if(!op||!op.isConnected){var ts=findTriggers();if(ts.length)op=ts[0];}"
         + "      if(op&&op.isConnected){"
         + "        fireClick(op);"
-        + "        setTimeout(function(){doTap(findByLabel(rec.label));},320);"
+        + "        setTimeout(function(){doTap(findByLabel(rec.label));},340);"
         + "      }else{"
         + "        doTap(findByLabel(rec.label));"
         + "      }"
@@ -813,7 +848,7 @@ final class StreamPreloader {
     static Map<String, String[]> liveAudios() { return pAudios; }
     static boolean isDeepScanning() { return deepScanning; }
 
-    /** Wakes the hidden embed WebView and silently probes its Quality/Servers/Audio popovers for inner servers & Hindi/multi-dubs! */
+    /** Wakes the hidden embed WebView and silently probes its Quality/Servers/Source popovers (NEVER Subtitles or outer GhostFlix bar!). */
     static void rescanInnerMenus() {
         main.post(() -> {
             if (headless == null || curSite == null) return;
@@ -827,7 +862,7 @@ final class StreamPreloader {
                 headless.onResume();
                 headless.resumeTimers();
                 int g = ++scanGen;
-                headless.evaluateJavascript("postMessage({fp:'hgscan',gen:" + g + "},'*');postMessage({fp:'servers',gen:" + g + "},'*');", null);
+                headless.evaluateJavascript("postMessage({fp:'hgscan',gen:" + g + "},'*');", null);
             } catch (Throwable ignored) { }
             delayedPauseTask = () -> {
                 if (gen == sessionGen && !running) {
@@ -837,7 +872,7 @@ final class StreamPreloader {
                     if (ml2 != null) ml2.run();
                 }
             };
-            main.postDelayed(delayedPauseTask, 5200L);
+            main.postDelayed(delayedPauseTask, 4500L);
         });
     }
 
@@ -968,14 +1003,14 @@ final class StreamPreloader {
         switchGhostServer(ctx, metaIntent, key, Sites.ghostServerName(key), allowAutoFailover, cb);
     }
 
-    /** Clicks an in-page sub-server (Orion, Vela, Titan, Sealx, ALICE...), Hindi/Multi-Dub source, or quality inside the active embed! */
+    /** Clicks a clean in-page sub-server (Orion, Vela, Titan, Edge, Prism, Sealx...), Hindi/Multi-Dub source, or quality! */
     static void clickPageOption(String key, String kind, String label, ReadyCallback cb) {
         if (key == null || key.isEmpty()) {
-            if (cb != null) main.post(() -> cb.onAllFailed("Server unavailable"));
+            if (cb != null) main.post(() -> cb.onAllFailed("Option unavailable"));
             return;
         }
         main.post(() -> {
-            // FAST PATH: Direct API-harvested source URL -> instant 0.2s ExoPlayer switch (no WebView click wait!)
+            // FAST PATH: Direct API-harvested stream URL -> 0.2s instant switch!
             StreamCand apiCand = pApiUrls.get(key);
             if (apiCand != null && curSite != null) {
                 markOptionActive(key, kind, label);
@@ -1000,7 +1035,7 @@ final class StreamPreloader {
             if (warmPauseTask != null) { main.removeCallbacks(warmPauseTask); warmPauseTask = null; }
             if (readyResult != null) { releaseHotPlayer(readyResult); readyResult = null; }
 
-            // CRITICAL: Reset stream candidate state so the new inner server/dub stream is NEVER rejected by the old stream's priority!
+            // CRITICAL: Reset candidate state so the new inner server/dub stream is NEVER blocked by the previous stream's priority!
             bestCand = null;
             deliveredPriority = 0;
             deliveredForSession = false;
@@ -1021,20 +1056,14 @@ final class StreamPreloader {
             String qKey = JSONObject.quote(key);
             String qKind = JSONObject.quote(kind == null ? "s" : kind);
             String qLbl = JSONObject.quote(label == null ? "" : label);
-            headless.evaluateJavascript("postMessage({fp:'release'},'*')", null);
-            if (key.startsWith("hg:")) {
-                headless.evaluateJavascript("postMessage({fp:'hgclick',k:" + qKey + ",kind:" + qKind + ",label:" + qLbl + "},'*')", null);
-            } else {
-                headless.evaluateJavascript("postMessage({fp:'click',k:" + qKey + ",kind:" + qKind + ",label:" + qLbl + "},'*');"
-                    + "postMessage({fp:'hgclick',k:" + qKey + ",kind:" + qKind + ",label:" + qLbl + "},'*');", null);
-            }
+            headless.evaluateJavascript("postMessage({fp:'release'},'*');postMessage({fp:'hgclick',k:" + qKey + ",kind:" + qKind + ",label:" + qLbl + "},'*');", null);
 
             final WebView targetWv = headless;
             final int clickKick = ++kickGen;
             main.postDelayed(() -> {
                 if (gen != sessionGen || clickKick != kickGen || targetWv != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
                 kickPlay(gen, targetWv);
-            }, 1600L);
+            }, 1300L);
 
             serverTimeoutTask = () -> {
                 if (gen != sessionGen || !running || readyResult != null) return;
@@ -1044,7 +1073,7 @@ final class StreamPreloader {
                 if (readyCallback != null) {
                     ReadyCallback rcb = readyCallback;
                     readyCallback = null;
-                    rcb.onAllFailed("Change your server");
+                    rcb.onAllFailed("Unavailable on this source");
                 }
             };
             main.postDelayed(serverTimeoutTask, PAGE_CLICK_TIMEOUT_MS);
@@ -1222,8 +1251,8 @@ final class StreamPreloader {
 
     private static void scheduleTimeout(final int gen, long ms) {
         cancelServerTimeout();
-        final boolean canFlipHalfway = !autoFailover && !retriedWarpFlip && Warp.state == Warp.State.ON && ms >= 20000L;
-        final long wait = canFlipHalfway ? (ms / 2) : ms;
+        final boolean canFlipHalfway = !autoFailover && !retriedWarpFlip && Warp.state == Warp.State.ON && ms >= 16000L;
+        final long wait = canFlipHalfway ? 9000L : ms;
         serverTimeoutTask = () -> {
             if (gen != sessionGen || !running || readyResult != null) return;
             if (canFlipHalfway && !retriedWarpFlip && headless != null && bestCand == null && (sniffer == null || !sniffer.has())) {
@@ -1256,7 +1285,7 @@ final class StreamPreloader {
                     if (gen != sessionGen || headless == null) return;
                     scanDone = false;
                     scanGen++;
-                    headless.evaluateJavascript("postMessage({fp:'servers',gen:" + scanGen + "},'*')", null);
+                    headless.evaluateJavascript("postMessage({fp:'hgscan',gen:" + scanGen + "},'*')", null);
                 },
                 () -> {
                     if (gen != sessionGen || holdForEpisode || !running) return;
@@ -1271,7 +1300,7 @@ final class StreamPreloader {
                             handoffWaiting = false;
                             if (gen == sessionGen && running && !holdForEpisode) onStreamCaptured(gen);
                         };
-                        main.postDelayed(handoffTask, 950L);
+                        main.postDelayed(handoffTask, 600L);
                     }
                 }
             );
@@ -1579,7 +1608,7 @@ final class StreamPreloader {
             + "for(var i=0;i<vids.length;i++){try{vids[i].muted=true;vids[i].play().catch(function(){});}catch(e){}}"
             + "}catch(e){}})()";
 
-        for (long d : new long[]{700, 1900, 3800, 6500, 10000, 14500}) {
+        for (long d : new long[]{350, 1100, 2400, 4500, 7500, 11000}) {
             main.postDelayed(() -> {
                 if (gen != sessionGen || myKick != kickGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
                 try {
@@ -1592,7 +1621,7 @@ final class StreamPreloader {
         }
 
         // Precision player-only tap fallback (NEVER taps navbar, menus, or random page coordinates!)
-        for (long tapAt : new long[]{2600, 5800, 9800}) {
+        for (long tapAt : new long[]{1600, 3800, 7000}) {
             main.postDelayed(() -> {
                 if (gen != sessionGen || myKick != kickGen || v != headless || !running || readyResult != null || (sniffer != null && sniffer.has())) return;
                 tapLargestPlayerFrame(gen, myKick, v);
@@ -1728,7 +1757,7 @@ final class StreamPreloader {
                     handoffWaiting = false;
                     if (gen == sessionGen && running && !holdForEpisode && readyResult == null) onStreamCaptured(gen);
                 };
-                main.postDelayed(handoffTask, 950L);
+                main.postDelayed(handoffTask, 600L);
             }
         });
     }
@@ -1832,7 +1861,7 @@ final class StreamPreloader {
         for (Map.Entry<String, String[]> e : pServers.entrySet()) {
             if (e.getValue() != null && !e.getValue()[1].isEmpty()) triedSubKeys.add(e.getKey());
         }
-        // Pause/mute hidden <video> IMMEDIATELY (zero double audio), but keep JS alive briefly to deeply probe inner servers & multi-dub popovers!
+        // Pause/mute hidden <video> IMMEDIATELY (zero double audio), keep JS alive briefly to cleanly probe inner embed servers & multi-dubs!
         cancelDelayedPause();
         if (headless != null) {
             deepScanning = true;
@@ -1844,18 +1873,16 @@ final class StreamPreloader {
             main.postDelayed(() -> {
                 if (gen != sessionGen || scanWv != headless) return;
                 try {
-                    scanWv.evaluateJavascript("postMessage({fp:'hgscan',gen:" + g1 + "},'*');postMessage({fp:'servers',gen:" + g1 + "},'*');", null);
+                    scanWv.evaluateJavascript("postMessage({fp:'hgscan',gen:" + g1 + "},'*');", null);
                 } catch (Throwable ignored) { }
-            }, 350L);
+            }, 300L);
             main.postDelayed(() -> {
                 if (gen != sessionGen || scanWv != headless || running) return;
-                if (pServers.isEmpty() && pAudios.isEmpty()) {
-                    int g2 = ++scanGen;
-                    try {
-                        scanWv.evaluateJavascript("postMessage({fp:'hgscan',gen:" + g2 + "},'*');postMessage({fp:'servers',gen:" + g2 + "},'*');", null);
-                    } catch (Throwable ignored) { }
-                }
-            }, 2400L);
+                int g2 = ++scanGen;
+                try {
+                    scanWv.evaluateJavascript("postMessage({fp:'hgscan',gen:" + g2 + "},'*');", null);
+                } catch (Throwable ignored) { }
+            }, 1900L);
             delayedPauseTask = () -> {
                 if (gen == sessionGen && !running) {
                     deepScanning = false;
@@ -1864,7 +1891,7 @@ final class StreamPreloader {
                     if (ml != null) ml.run();
                 }
             };
-            main.postDelayed(delayedPauseTask, 5800L);
+            main.postDelayed(delayedPauseTask, 4800L);
         }
 
         // If PlayerActivity is ALREADY waiting on screen, hand over immediately (zero delay)!
@@ -2211,38 +2238,9 @@ final class StreamPreloader {
             });
         }
 
-        @JavascriptInterface public void servers(String json, int g) {
-            if (gen != sessionGen) return;
-            try {
-                JSONArray a = new JSONArray(json);
-                main.post(() -> {
-                    if (gen != sessionGen) return;
-                    try {
-                        boolean hasSrv = false, hasQual = false, hasAud = false;
-                        for (int i = 0; i < a.length(); i++) {
-                            String knd = a.getJSONObject(i).optString("kind");
-                            if ("q".equals(knd)) hasQual = true;
-                            else if ("a".equals(knd)) hasAud = true;
-                            else hasSrv = true;
-                        }
-                        if (hasSrv && g > serversGen) serversGen = g;
-                        if (hasQual && g > qualitiesGen) qualitiesGen = g;
-                        for (int i = 0; i < a.length(); i++) {
-                            JSONObject o = a.getJSONObject(i);
-                            String kind = o.optString("kind");
-                            String k = o.getString("k");
-                            String lbl = o.getString("label");
-                            boolean on = o.optBoolean("on");
-                            if ("q".equals(kind)) putDedup(pQualities, k, lbl, on);
-                            else if ("a".equals(kind)) putDedup(pAudios, k, lbl, on);
-                            else putDedup(pServers, k, lbl, on);
-                        }
-                        Runnable ml = pageMenusListener;
-                        if (ml != null) ml.run();
-                    } catch (Throwable ignored) { }
-                });
-            } catch (Throwable ignored) { }
-        }
+        // Intentionally ignored in GhostFlix extraction mode: assets/frame.js scrapes outer GhostFlix bar + toolbar + subtitles.
+        // All clean inner embed servers, multi-dubs, and qualities come exclusively from GHOST_HOOK_JS (hgMenus & hgApiSources)!
+        @JavascriptInterface public void servers(String json, int g) { }
 
         @JavascriptInterface public void searched() { pendingQuery = null; }
         @JavascriptInterface public void picked() {
@@ -2281,10 +2279,27 @@ final class StreamPreloader {
                 }
             }, 220L);
         }
-        private void putDedup(Map<String, String[]> target, String key, String label, boolean on) {
+        private static final java.util.regex.Pattern JUNK_LBL = java.util.regex.Pattern.compile(
+            "(?i)^((quality|server|servers|subtitles?|captions?|audio|provider|source|sources|settings|speed|video|skip|auto)(\\s*[\\u00B7:\\-]\\s*.*)?|"
+            + "external\\s*subtitles?|upload\\s*subtitles?|download\\s*app|cinematic.*|theatrical.*|up\\s*to\\s*\\d+p|"
+            + "embed|direct|nflix|premium|mega|alpha|vidrift|vidstuck|vidqueen|vidly|cinezo|hindi\\s*2|flix|"
+            + "off|on|default|none|\\u2014|--|-)$"
+        );
+        private static final java.util.regex.Pattern QUAL_ONLY = java.util.regex.Pattern.compile(
+            "(?i)^(auto|hd|sd|uhd|fhd|4k|8k|\\d{3,4}p(\\s*\\d*fps)?)$"
+        );
+        private static final java.util.regex.Pattern WORLD_SUB_ONLY = java.util.regex.Pattern.compile(
+            "(?i)^(arabic|bengali|bulgarian|chinese|croatian|czech|danish|dutch|estonian|finnish|french|german|greek|hebrew|hungarian|indonesian|italian|japanese|korean|latvian|lithuanian|malay|norwegian|persian|polish|portuguese(\\s*\\([^)]*\\))?|romanian|russian|serbian|slovak|slovenian|spanish(\\s*\\([^)]*\\))?|swedish|thai|turkish|ukrainian|vietnamese)$"
+        );
+
+        private void putDedup(Map<String, String[]> target, String kind, String key, String label, boolean on) {
             if (label == null) return;
             String clean = label.trim();
-            if (clean.length() < 2) return;
+            if (clean.length() < 2 || clean.length() > 52) return;
+            if (JUNK_LBL.matcher(clean).matches()) return;
+            if ("q".equals(kind) && !QUAL_ONLY.matcher(clean).matches()) return;
+            if ("a".equals(kind) && WORLD_SUB_ONLY.matcher(clean).matches()) return;
+            if ("s".equals(kind) && WORLD_SUB_ONLY.matcher(clean).matches()) return;
             String low = clean.toLowerCase(Locale.ROOT);
             String existingKey = null;
             for (Map.Entry<String, String[]> e : target.entrySet()) {
@@ -2324,9 +2339,9 @@ final class StreamPreloader {
                             String kind = o.optString("kind");
                             boolean on = o.optBoolean("on");
                             if (k.isEmpty() || lbl.isEmpty()) continue;
-                            if ("q".equals(kind)) putDedup(pQualities, k, lbl, on);
-                            else if ("a".equals(kind)) putDedup(pAudios, k, lbl, on);
-                            else putDedup(pServers, k, lbl, on);
+                            if ("q".equals(kind)) putDedup(pQualities, "q", k, lbl, on);
+                            else if ("a".equals(kind)) putDedup(pAudios, "a", k, lbl, on);
+                            else putDedup(pServers, "s", k, lbl, on);
                         }
                         Runnable ml = pageMenusListener;
                         if (ml != null) ml.run();
@@ -2354,12 +2369,12 @@ final class StreamPreloader {
                             if (pageUrl != null && pageUrl.startsWith("http")) h.put("Referer", pageUrl);
                             if (origin != null && origin.startsWith("http")) h.put("Origin", origin);
                             pApiUrls.put(ak, new StreamCand(u, m, 95, pageUrl, origin, h));
-                            if ("q".equals(kind)) putDedup(pQualities, ak, lbl, false);
+                            if ("q".equals(kind)) putDedup(pQualities, "q", ak, lbl, false);
                             else if ("a".equals(kind)) {
-                                putDedup(pAudios, ak, lbl, false);
-                                putDedup(pServers, ak, lbl, false);
+                                putDedup(pAudios, "a", ak, lbl, false);
+                                putDedup(pServers, "s", ak, lbl, false);
                             } else {
-                                putDedup(pServers, ak, lbl, false);
+                                putDedup(pServers, "s", ak, lbl, false);
                             }
                         }
                         Runnable ml = pageMenusListener;

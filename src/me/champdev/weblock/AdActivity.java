@@ -494,8 +494,8 @@ public class AdActivity extends Activity {
         preloadBadge.setPadding(Home.dp(this, 14), Home.dp(this, 7), Home.dp(this, 14), Home.dp(this, 7));
         preloadBadge.setBackground(Home.rounded(0xDD1A1721, Home.dp(this, 18)));
         preloadBadge.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pbp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
-        pbp.setMargins(Home.dp(this, 14), 0, 0, Home.dp(this, 18));
+        FrameLayout.LayoutParams pbp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        pbp.setMargins(Home.dp(this, 18), Home.dp(this, 28), 0, 0);
         root.addView(preloadBadge, pbp);
 
         // Bottom-left Sponsored badge
