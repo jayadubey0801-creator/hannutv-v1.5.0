@@ -19,8 +19,10 @@ public class TitleActivity extends Home {
     final Catalog.Title t = new Catalog.Title();
     static final int PAGE = 100;   // episode rows added at a time as the page is scrolled
     int season = 1, shownEps = PAGE;
-    boolean refocus = true, adShownThisTitle = false;
+    boolean refocus = true, adShownThisTitle = false, slidIn = false, autoPlayDone = false;
     View bannerView;   // TV: land on Watch when the screen first appears, not after every season click
+    HannuTmdb.Details tmdbDetails;
+    android.animation.ObjectAnimator watchPulseX, watchPulseY;
 
     @Override boolean tabs() { return false; }
 
@@ -34,12 +36,39 @@ public class TitleActivity extends Home {
         if (getIntent().getStringExtra("tmdb") != null) t.tmdb = getIntent().getStringExtra("tmdb");
         if (t.name == null) t.name = "";
         super.onCreate(state);
+        // Fetch Cinemeta details + TMDB Cast/Metadata in parallel!
         App.io.execute(() -> {
-            Catalog.fill(t);
-            // An animated title from the movie / TV catalog (or search, My list) that the anime databases know: show anime sites
+            if (t.id != null && t.id.startsWith("tt")) Catalog.fill(t);
             runOnUiThread(() -> {
+                if (isFinishing()) return;
                 if (t.series() && Catalog.seasons(t) > 0 && season > Catalog.seasons(t)) season = 1;
                 refocus = true;
+                build();
+                if (getIntent().getBooleanExtra("autoPlay", false) && !autoPlayDone) {
+                    autoPlayDone = true;
+                    int s = getIntent().getIntExtra("season", 0), e = getIntent().getIntExtra("episode", 0);
+                    Catalog.Episode pickEp = null;
+                    if (t.series() && s > 0 && e > 0) {
+                        for (Catalog.Episode ep : t.episodes) if (ep.season == s && ep.number == e) { pickEp = ep; break; }
+                    }
+                    watchWithAd(pickEp);
+                }
+            });
+        });
+        App.io.execute(() -> {
+            HannuTmdb.Details d = HannuTmdb.fetchFullDetails(t.id, t.tmdb, t.name, t.series());
+            if (d == null) return;
+            if ((t.id == null || !t.id.startsWith("tt")) && d.imdbId.startsWith("tt")) t.id = d.imdbId;
+            if (t.tmdb == null || t.tmdb.isEmpty()) t.tmdb = String.valueOf(d.tmdbId);
+            if ((t.overview == null || t.overview.isEmpty()) && !d.overview.isEmpty()) t.overview = d.overview;
+            if ((t.year == null || t.year.isEmpty() || t.year.equals("null")) && !d.year.isEmpty()) t.year = d.year;
+            if ((t.rating == null || t.rating.isEmpty()) && !d.rating.isEmpty()) t.rating = d.rating;
+            if ((t.runtime == null || t.runtime.isEmpty()) && !d.runtime.isEmpty()) t.runtime = d.runtime;
+            if ((t.genres == null || t.genres.isEmpty()) && !d.genresText.isEmpty()) t.genres = d.genresText;
+            if ((t.poster == null || t.poster.isEmpty() || t.poster.equals("null")) && !d.poster.isEmpty()) t.poster = d.poster;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                tmdbDetails = d;
                 build();
             });
         });
@@ -103,6 +132,7 @@ public class TitleActivity extends Home {
         // The title's wide picture runs edge to edge behind the top of the page and fades into it
         FrameLayout top = new FrameLayout(this);
         String art = Catalog.backdrop(t);
+        if (art.isEmpty() && tmdbDetails != null && !tmdbDetails.backdrop.isEmpty()) art = tmdbDetails.backdrop;
         int lead = col.getPaddingTop() + (art.isEmpty() ? 0 : u(10, 10));   // room above the poster
         int tall = lead + dp(w * 3 / 2) + u(8, 6);   // the picture is as tall as the poster and its margins, no more
         if (!art.isEmpty()) {
@@ -157,8 +187,6 @@ public class TitleActivity extends Home {
             info.addView(box);   // beside the poster, not a block of its own under it
         }
 
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setPadding(0, u(4, 2), 0, 0);
         List<Sites.Site> sites = options();
         Sites.Site site = chosen();
         pickedUrl = site == null ? null : site.url;
@@ -168,20 +196,63 @@ public class TitleActivity extends Home {
                 if (sites.get(i).url.equals(site.url)) { chosenNum = i + 1; break; }
             }
         }
-        TextView watch = chip(v -> watchWithAd(null));
-        watch.setText(bare(site == null ? App.t(R.string.title_no_site) : App.t(R.string.title_watch_on, "Server " + chosenNum)));
-        watch.setTextColor(0xFFFFFFFF);
+
+        // Centered Animated "Watch Now" Hero CTA (right in the middle between Details & Cast/Servers!)
+        LinearLayout heroCtaWrap = new LinearLayout(this);
+        heroCtaWrap.setOrientation(LinearLayout.VERTICAL);
+        heroCtaWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        heroCtaWrap.setClipChildren(false);
+        heroCtaWrap.setPadding(0, u(14, 12), 0, u(10, 8));
+
+        TextView watch = text(site == null ? App.t(R.string.title_no_site) : ("Watch Now  ·  Server " + chosenNum), sp(17, 16), 0xFFFFFFFF, true);
+        watch.setGravity(Gravity.CENTER);
+        watch.setPadding(dp(30), dp(13), dp(30), dp(13));
         icon(watch, R.drawable.ic_pb_play);
-        watch.setBackground(rounded(ACCENT, dp(22)));
-        focusable(watch, dp(22));
+        android.graphics.drawable.GradientDrawable watchBg = new android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFFFF2E55, 0xFFFF5E3A});
+        watchBg.setCornerRadius(dp(28));
+        watch.setBackground(watchBg);
+        watch.setElevation(dp(8));
+        focusable(watch, dp(28));
+        watch.setOnClickListener(v -> {
+            v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90).withEndAction(() -> {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+                watchWithAd(null);
+            }).start();
+        });
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-2, -2);
+        wlp.bottomMargin = dp(10);
+        heroCtaWrap.addView(watch, wlp);
+
+        // Smooth continuous breathing pulse animation on "Watch Now"
+        if (watchPulseX != null) watchPulseX.cancel();
+        if (watchPulseY != null) watchPulseY.cancel();
+        watchPulseX = android.animation.ObjectAnimator.ofFloat(watch, "scaleX", 1f, 1.045f, 1f);
+        watchPulseY = android.animation.ObjectAnimator.ofFloat(watch, "scaleY", 1f, 1.045f, 1f);
+        watchPulseX.setDuration(1700);
+        watchPulseY.setDuration(1700);
+        watchPulseX.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        watchPulseY.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+        watchPulseX.start();
+        watchPulseY.start();
+
+        // Secondary centered pills: My List + Share + Trailer
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setGravity(Gravity.CENTER);
+        buttons.setClipChildren(false);
         TextView list = chip(null);
         boolean mine = Catalog.isMine(t.id);
         list.setText(bare(App.t(mine ? R.string.title_in_list : R.string.title_add_list)));
         icon(list, mine ? R.drawable.ic_p_check : R.drawable.ic_add);
         list.setOnClickListener(v -> { toast(App.t(Catalog.toggleMine(t) ? R.string.title_added : R.string.title_removed)); rebuild(); });
-        buttons.addView(watch);
         buttons.addView(list);
-        if (t.trailer.matches("[\\w-]{6,20}")) {   // the YouTube app when there is one, else YouTube's page in the app
+
+        TextView shareBtn = chip(v -> HannuTmdb.shareTitle(this, t.name, t.id, t.tmdb, t.series(), season, 0));
+        shareBtn.setText("Share");
+        icon(shareBtn, R.drawable.ic_p_forward);
+        buttons.addView(shareBtn);
+
+        if (t.trailer.matches("[\\w-]{6,20}")) {
             TextView trailer = chip(v -> {
                 String link = "https://www.youtube.com/watch?v=" + t.trailer;
                 try {
@@ -194,17 +265,13 @@ public class TitleActivity extends Home {
             icon(trailer, R.drawable.ic_movie);
             buttons.addView(trailer);
         }
-        android.widget.HorizontalScrollView scroller = new android.widget.HorizontalScrollView(this);
-        scroller.setHorizontalScrollBarEnabled(false);
-        scroller.setClipToPadding(false);
-        scroller.setClipChildren(false);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
-        slp.setMargins(-slack, 0, -slack, 0);
-        scroller.setLayoutParams(slp);
-        scroller.setPadding(slack, 0, slack, 0);
-        buttons.setClipChildren(false);
-        scroller.addView(buttons);
-        col.addView(scroller);
+        heroCtaWrap.addView(buttons);
+        col.addView(heroCtaWrap);
+
+        // Full Circular Cast Carousel directly on Detail Sheet (tap any actor -> all their movies & series!)
+        if (tmdbDetails != null && !tmdbDetails.cast.isEmpty()) {
+            col.addView(HannuTmdb.buildCastStrip(this, tmdbDetails.cast, false));
+        }
         if (bannerView == null) bannerView = AdsterraBanner.create(this);
         else if (bannerView.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) bannerView.getParent()).removeView(bannerView);
         col.addView(bannerView);
@@ -223,6 +290,13 @@ public class TitleActivity extends Home {
             }
         }
         if (t.series() && !t.episodes.isEmpty()) episodes();
+        if (!slidIn) {
+            slidIn = true;
+            col.setTranslationY(dp(260));
+            col.setAlpha(0f);
+            col.animate().translationY(0f).alpha(1f).setDuration(360)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(2.0f)).start();
+        }
         if (App.tv && refocus && !watch.requestFocus()) col.post(watch::requestFocus);
         refocus = false;
     }
@@ -408,6 +482,6 @@ public class TitleActivity extends Home {
     // What the native player needs to look up subtitles for this title
     android.content.Intent withTitle(android.content.Intent in) {
         return in.putExtra("imdb", t.id).putExtra("series", t.series()).putExtra("name", t.name).putExtra("poster", t.poster)
-            .putExtra("tmdb", t.tmdb).putExtra("anime", t.anime);
+            .putExtra("tmdb", t.tmdb).putExtra("anime", t.anime).putExtra("year", t.year);
     }
 }

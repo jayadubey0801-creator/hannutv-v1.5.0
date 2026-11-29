@@ -100,11 +100,17 @@ public class PlayerActivity extends Activity {
     LinearLayout portraitBody;
     ImageView portraitFsBtn;
     TextView pTitleView, pMetaView;
-    LinearLayout pActionRow, pDescHolder, pServersHolder, pEpisodesHolder, pSuggestHolder;
-    LinearLayout pPillConnectTv, pPillWatchlist, pPillDownload, pPillSearch, pPillRotate, pPillQuality, pPillAudio, pPillDub, pPillSubs, pPillServers, pPillMore;
+    LinearLayout pActionRow, pDescHolder, pCastHolder, pServersHolder, pSiteServersHolder, pEpisodesHolder, pSuggestHolder;
+    LinearLayout pPillConnectTv, pPillWatchlist, pPillShare, pPillDownload, pPillSearch, pPillRotate, pPillQuality, pPillAudio, pPillDub, pPillSubs, pPillServers, pPillMore;
+    LinearLayout changeServerOverlay;
+    View ambientGlowBar;
     Catalog.Title detailInfo;
-    boolean pDescExpanded;
+    HannuTmdb.Details tmdbDetails;
+    List<HannuTmdb.EpItem> tmdbSeasonEps = new ArrayList<>();
+    boolean pDescExpanded, serverFailedMode;
     int pSelectedSeason = 1;
+    int ambientColor = 0xFF3E1F5E;
+    android.animation.ValueAnimator ambientAnim;
     Catalog.Title seriesInfo;   // the series playing, with its episodes (for Episodes and Next)
     View panel;                 // the Episodes list, over the video
     boolean shelfOpen;          // the panel is the strip of cards along the bottom (the controls stay on with it)
@@ -169,16 +175,23 @@ public class PlayerActivity extends Activity {
         super.onCreate(state);
         current = this;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        serverFailedMode = getIntent().getBooleanExtra("serverFailed", false);
         String url = getIntent().getStringExtra("url");
-        if (url == null) { finish(); return; }
-        base = Sniffer.path(url);
+        if ((url == null || url.isEmpty()) && !serverFailedMode) { finish(); return; }
+        base = url != null ? Sniffer.path(url) : "";
         Subs.delayMs = 0;   // timing belongs to one video
-        // The manifest says fullUser: a phone opens the player the way it is held (no landscape flash), a TV is landscape anyway.
-        // The Full screen button turns a phone by hand.
-        if (getIntent().hasExtra("mime")) sibs = Iptv.siblings(channel());   // a live channel: its neighbours
+        if (getIntent().hasExtra("mime")) sibs = Iptv.siblings(channel());
         buildUi();
         routeThroughWarp();
-        startPlayer(url);
+        if (serverFailedMode) {
+            if (spinner != null) spinner.setVisibility(View.GONE);
+            if (controls != null) controls.setVisibility(View.GONE);
+            episodeLine();
+            showChangeServerOverlay();
+            if (!App.tv) loadPortraitMeta();
+        } else {
+            startPlayer(url);
+        }
     }
 
     List<Iptv.Channel> sibs = new ArrayList<>();   // a live channel's category and then the country's other ones, for Channels and the +/- keys
@@ -516,7 +529,7 @@ public class PlayerActivity extends Activity {
             WebActivity pg = WebActivity.active;
             if (pg != null && pg.show != null && !pg.show.name.isEmpty() && !pg.show.name.equals("null")) shown = pg.show.name;
         }
-        title.setText(shown);
+        title.setText(Home.cleanDisplayTitle(shown));
         titles.addView(title);
         epLine = new TextView(this);
         epLine.setTextColor(0xCCFFFFFF);
@@ -690,12 +703,47 @@ public class PlayerActivity extends Activity {
         root.setOnClickListener(v -> { if (panel != null) closePanel(); else if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(); });
         root.setOnTouchListener(this::swipe);
 
+        // "Change your server" in-player dark overlay (shown inside video box if server fails/has no stream)
+        changeServerOverlay = new LinearLayout(this);
+        changeServerOverlay.setOrientation(LinearLayout.VERTICAL);
+        changeServerOverlay.setGravity(Gravity.CENTER);
+        changeServerOverlay.setBackgroundColor(0xEE0D0B12);
+        changeServerOverlay.setPadding(dp(20), dp(14), dp(20), dp(14));
+        changeServerOverlay.setClickable(true);
+        TextView csTitle = new TextView(this);
+        csTitle.setText("Change your server");
+        csTitle.setTextColor(Color.WHITE);
+        csTitle.setTextSize(19);
+        csTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        csTitle.setGravity(Gravity.CENTER);
+        changeServerOverlay.addView(csTitle);
+        TextView csSub = new TextView(this);
+        csSub.setText("This server does not have this title right now. Pick another server below.");
+        csSub.setTextColor(Home.MUTED);
+        csSub.setTextSize(12.5f);
+        csSub.setGravity(Gravity.CENTER);
+        csSub.setPadding(0, dp(6), 0, dp(14));
+        changeServerOverlay.addView(csSub);
+        TextView csNextBtn = new TextView(this);
+        csNextBtn.setText("Try Next Server  ▶");
+        csNextBtn.setTextColor(Color.WHITE);
+        csNextBtn.setTextSize(13.5f);
+        csNextBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        csNextBtn.setPadding(dp(20), dp(9), dp(20), dp(9));
+        csNextBtn.setBackground(Home.rounded(Home.ACCENT, dp(20)));
+        csNextBtn.setOnClickListener(v -> tryNextSiteServer());
+        changeServerOverlay.addView(csNextBtn);
+        changeServerOverlay.setVisibility(View.GONE);
+        root.addView(changeServerOverlay, new FrameLayout.LayoutParams(-1, -1));
+
         outerRoot = new LinearLayout(this);
         outerRoot.setOrientation(LinearLayout.VERTICAL);
         outerRoot.setBackgroundColor(Color.BLACK);
         outerRoot.addView(root, new LinearLayout.LayoutParams(-1, -1));
 
         if (!App.tv) {
+            ambientGlowBar = new View(this);
+            outerRoot.addView(ambientGlowBar, new LinearLayout.LayoutParams(-1, dp(3)));
             buildPortraitDetailsUi();
             outerRoot.addView(portraitScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         }
@@ -750,6 +798,8 @@ public class PlayerActivity extends Activity {
         notice.setText(forward ? "2x  \u25B6\u25B6" : "\u25C0\u25C0  2x");
         notice.setVisibility(View.VISIBLE);
         App.main.removeCallbacks(hideNotice);
+        App.main.removeCallbacks(ambientLoop);
+        if (ambientAnim != null) { ambientAnim.cancel(); ambientAnim = null; }
         if (forward) {
             heldSpeed = player.getPlaybackParameters().speed;
             player.setPlaybackSpeed(2f);
@@ -1279,6 +1329,11 @@ public class PlayerActivity extends Activity {
                     } else if (c instanceof androidx.media3.common.ParserException) Log.w(TAG, "FAILED parse " + c.getMessage() + " stream " + getIntent().getStringExtra("url"));
                 }
                 // a channel that fails once stays listed (a stream can be down for a while, or fail on this device only); only the background check hides one
+                if (!App.tv && !getIntent().hasExtra("mime")) {
+                    if (spinner != null) spinner.setVisibility(View.GONE);
+                    showChangeServerOverlay();
+                    return;
+                }
                 Toast.makeText(PlayerActivity.this, App.t(getIntent().hasExtra("mime") ? R.string.player_channel_offline : R.string.player_cant_play, e.getErrorCodeName()),
                     Toast.LENGTH_LONG).show();
                 setResult(RESULT_CANCELED);
@@ -1307,6 +1362,7 @@ public class PlayerActivity extends Activity {
         if (!App.tv) loadPortraitMeta();
         showControls();
         App.main.post(tick);
+        if (!App.tv) App.main.postDelayed(ambientLoop, 1200);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE), 4 /* RECEIVER_NOT_EXPORTED */);
         else registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE));
     }
@@ -2591,7 +2647,7 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    // ---- Rotate & Flutter-Style Mobile Portrait YouTube Shell ----
+    // ---- Rotate, Live Dynamic Ambient Glow & Flutter-Style Mobile Portrait YouTube Shell ----
 
     boolean isPortraitShell() {
         return !App.tv && !inPip && !landscape() && portraitScroll != null;
@@ -2603,6 +2659,68 @@ public class PlayerActivity extends Activity {
             : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
+    void showChangeServerOverlay() {
+        serverFailedMode = true;
+        if (changeServerOverlay != null) changeServerOverlay.setVisibility(View.VISIBLE);
+        if (controls != null) controls.setVisibility(View.GONE);
+        if (spinner != null) spinner.setVisibility(View.GONE);
+        renderPortraitSiteServers();
+    }
+
+    void applyAmbientColor(int color) {
+        if (outerRoot == null || !isPortraitShell()) return;
+        int topGlow = (color & 0x00FFFFFF) | 0x78000000;
+        int midGlow = (color & 0x00FFFFFF) | 0x29000000;
+        outerRoot.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{topGlow, midGlow, Home.BG, Home.BG}));
+        if (ambientGlowBar != null) {
+            ambientGlowBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{(color & 0x00FFFFFF) | 0x33000000, (color & 0x00FFFFFF) | 0xDD000000, (color & 0x00FFFFFF) | 0x33000000}));
+        }
+    }
+
+    void animateAmbientTo(int targetColor) {
+        if (targetColor == ambientColor || isFinishing()) return;
+        if (ambientAnim != null) ambientAnim.cancel();
+        ambientAnim = android.animation.ValueAnimator.ofArgb(ambientColor, targetColor);
+        ambientAnim.setDuration(950);
+        ambientAnim.addUpdateListener(anim -> {
+            ambientColor = (Integer) anim.getAnimatedValue();
+            applyAmbientColor(ambientColor);
+        });
+        ambientAnim.start();
+    }
+
+    /** Samples live video frames every 1.4s via PixelCopy/TextureView so background shifts dynamically with every movie scene! */
+    final Runnable ambientLoop = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || App.tv) return;
+            App.main.postDelayed(this, 1400);
+            if (!isPortraitShell() || player == null || !player.isPlaying() || serverFailedMode) return;
+            try {
+                if (onTexture && texture != null && texture.isAvailable()) {
+                    android.graphics.Bitmap b = texture.getBitmap(48, 27);
+                    if (b != null) sampleAmbientBitmap(b);
+                    return;
+                }
+                if (surface != null && surface.getWidth() > 0 && surface.getHeight() > 0 && surface.getHolder().getSurface().isValid()) {
+                    android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(48, 27, android.graphics.Bitmap.Config.ARGB_8888);
+                    android.view.PixelCopy.request(surface, bmp, res -> {
+                        if (res == android.view.PixelCopy.SUCCESS) sampleAmbientBitmap(bmp);
+                        else bmp.recycle();
+                    }, App.main);
+                }
+            } catch (Throwable ignored) { }
+        }
+    };
+
+    void sampleAmbientBitmap(android.graphics.Bitmap bmp) {
+        App.io.execute(() -> {
+            int col = HannuTmdb.extractVibrantColor(bmp, ambientColor);
+            bmp.recycle();
+            runOnUiThread(() -> { if (!isFinishing() && isPortraitShell()) animateAmbientTo(col); });
+        });
+    }
+
     void applyPlayerLayoutMode() {
         if (outerRoot == null || videoRoot == null) return;
         boolean port = isPortraitShell();
@@ -2611,8 +2729,9 @@ public class PlayerActivity extends Activity {
             getWindow().setNavigationBarColor(Home.BG);
             outerRoot.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
             outerRoot.setFitsSystemWindows(true);
-            outerRoot.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF231630, Home.BG, Home.BG}));
+            applyAmbientColor(ambientColor);
             videoRoot.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(235)));
+            if (ambientGlowBar != null) ambientGlowBar.setVisibility(View.VISIBLE);
             if (portraitScroll != null) portraitScroll.setVisibility(View.VISIBLE);
             if (portraitFsBtn != null) portraitFsBtn.setVisibility(View.VISIBLE);
             if (chipRow != null) chipRow.setVisibility(View.GONE);
@@ -2632,6 +2751,7 @@ public class PlayerActivity extends Activity {
             outerRoot.setFitsSystemWindows(false);
             outerRoot.setBackgroundColor(Color.BLACK);
             videoRoot.setLayoutParams(new LinearLayout.LayoutParams(-1, -1));
+            if (ambientGlowBar != null) ambientGlowBar.setVisibility(View.GONE);
             if (portraitScroll != null) portraitScroll.setVisibility(View.GONE);
             if (portraitFsBtn != null) portraitFsBtn.setVisibility(View.GONE);
             if (chipRow != null) chipRow.setVisibility(View.VISIBLE);
@@ -2659,12 +2779,12 @@ public class PlayerActivity extends Activity {
 
         portraitBody = new LinearLayout(this);
         portraitBody.setOrientation(LinearLayout.VERTICAL);
-        portraitBody.setPadding(dp(14), dp(12), dp(14), dp(28));
+        portraitBody.setPadding(dp(14), dp(12), dp(14), dp(30));
         portraitScroll.addView(portraitBody, new FrameLayout.LayoutParams(-1, -2));
 
-        // 1. Movie / Show Title
+        // 1. Clean Movie / Show Title (no "Binging:" prefix!)
         pTitleView = new TextView(this);
-        pTitleView.setText(title != null ? title.getText() : "");
+        pTitleView.setText(title != null ? Home.cleanDisplayTitle(title.getText().toString()) : "");
         pTitleView.setTextColor(Color.WHITE);
         pTitleView.setTextSize(22);
         pTitleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -2672,14 +2792,14 @@ public class PlayerActivity extends Activity {
         pTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         portraitBody.addView(pTitleView);
 
-        // 2. Meta Row (Rating, Year, Quality, Audio, CC)
+        // 2. Meta Row (★ Rating · Year · Quality · Audio · CC)
         pMetaView = new TextView(this);
         pMetaView.setTextColor(0xFFB5AFC2);
         pMetaView.setTextSize(13);
         pMetaView.setPadding(0, dp(5), 0, dp(12));
         portraitBody.addView(pMetaView);
 
-        // 3. Blue-Marked Action Pill Row (Connect TV + Watchlist + Download + Search + Quality + Audio + Sub/Dub + CC + Servers + Rotate + More)
+        // 3. Action Pill Row: Connect TV + Watchlist + Share + Download + Search + Quality + Audio + Sub/Dub + CC + Servers + Rotate + More
         HorizontalScrollView actScroll = new HorizontalScrollView(this);
         actScroll.setHorizontalScrollBarEnabled(false);
         actScroll.setClipToPadding(false);
@@ -2692,6 +2812,7 @@ public class PlayerActivity extends Activity {
 
         pPillConnectTv = actionPill(R.drawable.ic_tv, "Connect TV", Color.WHITE, Home.ACCENT, this::connectTvAction);
         pPillWatchlist = actionPill(R.drawable.ic_add, "Add to Watchlist", Color.WHITE, 0xFF211D2B, this::togglePortraitWatchlist);
+        pPillShare = actionPill(R.drawable.ic_p_forward, "Share", Color.WHITE, 0xFF211D2B, this::shareCurrentTitle);
         pPillDownload = actionPill(R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B, this::confirmDownload);
         pPillSearch = actionPill(R.drawable.ic_search, "Search", Color.WHITE, 0xFF211D2B, () -> startActivity(new Intent(this, SearchActivity.class)));
         pPillRotate = actionPill(R.drawable.ic_p_fullscreen, "Rotate", Color.WHITE, 0xFF211D2B, this::toggleRotate);
@@ -2704,6 +2825,7 @@ public class PlayerActivity extends Activity {
 
         pActionRow.addView(pPillConnectTv);
         pActionRow.addView(pPillWatchlist);
+        pActionRow.addView(pPillShare);
         pActionRow.addView(pPillDownload);
         pActionRow.addView(pPillSearch);
         pActionRow.addView(pPillQuality);
@@ -2731,22 +2853,45 @@ public class PlayerActivity extends Activity {
             portraitBody.addView(AdsterraBanner.create(this));
         }
 
-        // 6. All Servers Card (inline server pills like Flutter)
+        // 6. Active Site Sub-Servers (Edge, Prism, Comet, Flux...)
         pServersHolder = new LinearLayout(this);
         pServersHolder.setOrientation(LinearLayout.VERTICAL);
         portraitBody.addView(pServersHolder);
 
-        // 7. Episodes Strip (for Series / Anime)
+        // 7. ALL 30 HANNUTV Servers (Server 1 .. Server 30) directly switchable inside Player UI!
+        pSiteServersHolder = new LinearLayout(this);
+        pSiteServersHolder.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.addView(pSiteServersHolder);
+
+        // 8. Seasons & Episodes Strip (for ALL Series / Serials / Anime)
         pEpisodesHolder = new LinearLayout(this);
         pEpisodesHolder.setOrientation(LinearLayout.VERTICAL);
         portraitBody.addView(pEpisodesHolder);
 
-        // 8. Suggested Movies & Shows ("More Like This")
+        // 9. Circular Cast Strip (Tap any Actor -> Full Actor Profile & All Their Movies/Series!)
+        pCastHolder = new LinearLayout(this);
+        pCastHolder.setOrientation(LinearLayout.VERTICAL);
+        portraitBody.addView(pCastHolder);
+
+        // 10. Related Movies & Series ("More Like This" from TMDB)
         pSuggestHolder = new LinearLayout(this);
         pSuggestHolder.setOrientation(LinearLayout.VERTICAL);
         portraitBody.addView(pSuggestHolder);
 
         renderPortraitServers();
+        renderPortraitSiteServers();
+    }
+
+    void shareCurrentTitle() {
+        String name = title != null ? Home.cleanDisplayTitle(title.getText().toString()) : "";
+        String imdb = detailInfo != null && detailInfo.id != null ? detailInfo.id : getIntent().getStringExtra("imdb");
+        String tmdb = tmdbDetails != null && tmdbDetails.tmdbId > 0 ? String.valueOf(tmdbDetails.tmdbId)
+            : (detailInfo != null && detailInfo.tmdb != null ? detailInfo.tmdb : getIntent().getStringExtra("tmdb"));
+        boolean isSer = (tmdbDetails != null && tmdbDetails.isSeries) || (detailInfo != null && detailInfo.series()) || getIntent().getBooleanExtra("series", false);
+        int[] pe = pageEpisode();
+        int s = pe != null ? pe[0] : getIntent().getIntExtra("season", 0);
+        int e = pe != null ? pe[1] : getIntent().getIntExtra("episode", 0);
+        HannuTmdb.shareTitle(this, name, imdb, tmdb, isSer, s, e);
     }
 
     LinearLayout actionPill(int iconRes, String label, int tintColor, int bgColor, Runnable onClick) {
@@ -2790,29 +2935,28 @@ public class PlayerActivity extends Activity {
 
     void refreshPortraitPills(String quality, String audio, String subs, String server, float speed, List<String> infoParts) {
         if (portraitBody == null) return;
-        if (pTitleView != null && title != null) pTitleView.setText(title.getText());
+        if (pTitleView != null && title != null) pTitleView.setText(Home.cleanDisplayTitle(title.getText().toString()));
 
         List<String> meta = new ArrayList<>();
-        if (detailInfo != null) {
-            if (detailInfo.rating != null && !detailInfo.rating.isEmpty()) meta.add("★ " + detailInfo.rating);
-            if (detailInfo.year != null && !detailInfo.year.isEmpty()) meta.add(detailInfo.year);
-        }
+        String rStr = tmdbDetails != null && !tmdbDetails.rating.isEmpty() ? tmdbDetails.rating : (detailInfo != null ? detailInfo.rating : "");
+        String yStr = tmdbDetails != null && !tmdbDetails.year.isEmpty() ? tmdbDetails.year : (detailInfo != null ? detailInfo.year : "");
+        if (rStr != null && !rStr.isEmpty()) meta.add("\u2605 " + rStr);
+        if (yStr != null && !yStr.isEmpty() && !"null".equals(yStr)) meta.add(yStr);
         if (infoParts != null) meta.addAll(infoParts);
         if (pMetaView != null) {
-            pMetaView.setText(String.join("  ·  ", meta));
+            pMetaView.setText(String.join("  \u00B7  ", meta));
             pMetaView.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
         }
 
         boolean isCasting = casting != null;
-        String tvLabel = isCasting ? ("On " + casting) : "Connect TV";
-        int tvBg = isCasting ? 0xFF15803D : Home.ACCENT;
-        updatePill(pPillConnectTv, true, R.drawable.ic_tv, tvLabel, Color.WHITE, tvBg);
+        updatePill(pPillConnectTv, true, R.drawable.ic_tv, isCasting ? ("On " + casting) : "Connect TV", Color.WHITE, isCasting ? 0xFF15803D : Home.ACCENT);
 
         boolean hasTitleId = detailInfo != null && detailInfo.id != null && !detailInfo.id.isEmpty();
         boolean inList = hasTitleId && Catalog.isMine(detailInfo.id);
         updatePill(pPillWatchlist, hasTitleId, inList ? R.drawable.ic_p_check : R.drawable.ic_add,
             inList ? "In Watchlist" : "Add to Watchlist", inList ? Home.AMBER : Color.WHITE, 0xFF211D2B);
 
+        updatePill(pPillShare, !getIntent().hasExtra("mime"), R.drawable.ic_p_forward, "Share", Color.WHITE, 0xFF211D2B);
         updatePill(pPillDownload, canDownload(), R.drawable.ic_download, "Download", Home.ACCENT, 0xFF211D2B);
         updatePill(pPillQuality, chipQuality != null && chipQuality.getVisibility() == View.VISIBLE, R.drawable.ic_p_quality,
             quality == null || quality.isEmpty() ? "Quality" : quality, Color.WHITE, 0xFF211D2B);
@@ -2826,7 +2970,8 @@ public class PlayerActivity extends Activity {
             server == null || server.isEmpty() ? "Servers" : server, Color.WHITE, 0xFF211D2B);
 
         renderPortraitServers();
-        if (seriesInfo != null && !seriesInfo.episodes.isEmpty()) renderPortraitEpisodes();
+        renderPortraitSiteServers();
+        renderPortraitEpisodes();
     }
 
     void togglePortraitWatchlist() {
@@ -2840,9 +2985,12 @@ public class PlayerActivity extends Activity {
         WebActivity page = WebActivity.active;
         Catalog.Title known = seriesInfo != null ? seriesInfo : (page != null ? page.show : null);
         String imdb = getIntent().getStringExtra("imdb");
-        boolean isSeries = getIntent().getBooleanExtra("series", false) || pageEpisode() != null;
-        String cleanName = title != null ? title.getText().toString() : "";
+        String tmdbStr = getIntent().getStringExtra("tmdb");
+        boolean isSeries = getIntent().getBooleanExtra("series", false) || pageEpisode() != null
+            || (known != null && known.series());
+        String cleanName = Home.cleanDisplayTitle(title != null ? title.getText().toString() : getIntent().getStringExtra("title"));
 
+        // 1. Load Cinemeta / Catalog Title
         App.io.execute(() -> {
             Catalog.Title t = known;
             if (t == null && imdb != null && imdb.startsWith("tt")) {
@@ -2850,6 +2998,7 @@ public class PlayerActivity extends Activity {
                 t.id = imdb;
                 t.type = isSeries ? "series" : "movie";
                 t.name = cleanName;
+                if (tmdbStr != null) t.tmdb = tmdbStr;
             }
             if (t == null && !cleanName.isEmpty() && !getIntent().hasExtra("mime")) {
                 String foundId = Subs.imdbFor(cleanName.replaceAll("(?i)\\b(S\\d+\\s*E\\d+|season \\d+|episode \\d+)\\b.*", "").trim(), isSeries);
@@ -2863,16 +3012,7 @@ public class PlayerActivity extends Activity {
             if (t != null && (t.overview == null || t.overview.isEmpty() || (t.series() && t.episodes.isEmpty()))) {
                 try { Catalog.fill(t); } catch (Throwable ignored) { }
             }
-
-            String suggestType = isSeries ? "series" : "movie";
-            String region = App.region();
-            List<Catalog.Title> sug = Catalog.languages(region).length > 0 ? Catalog.cached(suggestType, "local=" + region) : null;
-            if (sug == null || sug.isEmpty()) sug = Catalog.cached(suggestType, "genre=" + Catalog.NEW);
-            if (sug == null || sug.isEmpty()) sug = Catalog.cached(suggestType, "");
-            if (sug == null || sug.isEmpty()) sug = Catalog.list(suggestType, "");
-
             final Catalog.Title finalT = t;
-            final List<Catalog.Title> finalSug = sug;
             runOnUiThread(() -> {
                 if (isFinishing()) return;
                 if (finalT != null) {
@@ -2881,16 +3021,78 @@ public class PlayerActivity extends Activity {
                     int[] pe = pageEpisode();
                     if (pe != null && pe[0] > 0) pSelectedSeason = pe[0];
                     renderPortraitDescription();
-                    if (seriesInfo != null && !seriesInfo.episodes.isEmpty()) renderPortraitEpisodes();
+                    renderPortraitSiteServers();
+                    renderPortraitEpisodes();
                     refreshChips();
                 }
-                if (finalSug != null && !finalSug.isEmpty()) renderPortraitSuggestions(finalSug);
             });
         });
+
+        // 2. Load Full TMDB Details (Cast with Circular Photos, Related Movies/Series, Season Episodes, Backdrop Ambient Color!)
+        if (!getIntent().hasExtra("mime")) {
+            App.io.execute(() -> {
+                String useImdb = imdb != null && imdb.startsWith("tt") ? imdb : (known != null ? known.id : "");
+                String useTmdb = tmdbStr != null && !tmdbStr.isEmpty() ? tmdbStr : (known != null ? known.tmdb : "");
+                HannuTmdb.Details d = HannuTmdb.fetchFullDetails(useImdb, useTmdb, cleanName, isSeries);
+                if (d == null) return;
+
+                // Seed ambient color from backdrop/poster right away
+                if (!d.backdrop.isEmpty() || !d.poster.isEmpty()) {
+                    android.graphics.Bitmap b = Home.fetch(!d.backdrop.isEmpty() ? d.backdrop : d.poster, 180);
+                    if (b != null) {
+                        int c = HannuTmdb.extractVibrantColor(b, ambientColor);
+                        runOnUiThread(() -> { if (!isFinishing() && isPortraitShell()) animateAmbientTo(c); });
+                    }
+                }
+
+                // If series, also fetch current season's TMDB episodes (guarantees seasons & episodes ALWAYS show!)
+                List<HannuTmdb.EpItem> eps = Collections.emptyList();
+                int[] pe = pageEpisode();
+                int wantSeason = pe != null && pe[0] > 0 ? pe[0] : Math.max(1, pSelectedSeason);
+                if (d.isSeries && d.tmdbId > 0) {
+                    eps = HannuTmdb.fetchSeasonEpisodes(d.tmdbId, wantSeason);
+                }
+
+                final List<HannuTmdb.EpItem> finalEps = eps;
+                final int finalSeason = wantSeason;
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    tmdbDetails = d;
+                    pSelectedSeason = finalSeason;
+                    tmdbSeasonEps = new ArrayList<>(finalEps);
+                    if (detailInfo == null) {
+                        detailInfo = new Catalog.Title();
+                        detailInfo.id = !d.imdbId.isEmpty() ? d.imdbId : ("tmdb:" + d.tmdbId);
+                        detailInfo.tmdb = String.valueOf(d.tmdbId);
+                        detailInfo.type = d.isSeries ? "series" : "movie";
+                        detailInfo.name = d.title;
+                        detailInfo.year = d.year;
+                        detailInfo.rating = d.rating;
+                        detailInfo.poster = d.poster;
+                        detailInfo.overview = d.overview;
+                        detailInfo.genres = d.genresText;
+                    } else {
+                        if ((detailInfo.id == null || !detailInfo.id.startsWith("tt")) && d.imdbId.startsWith("tt")) detailInfo.id = d.imdbId;
+                        if (detailInfo.tmdb == null || detailInfo.tmdb.isEmpty()) detailInfo.tmdb = String.valueOf(d.tmdbId);
+                        if ((detailInfo.overview == null || detailInfo.overview.isEmpty()) && !d.overview.isEmpty()) detailInfo.overview = d.overview;
+                        if ((detailInfo.genres == null || detailInfo.genres.isEmpty()) && !d.genresText.isEmpty()) detailInfo.genres = d.genresText;
+                    }
+                    renderPortraitDescription();
+                    renderPortraitCast();
+                    renderPortraitSiteServers();
+                    renderPortraitEpisodes();
+                    renderPortraitRelated();
+                    refreshChips();
+                });
+            });
+        }
     }
 
     void renderPortraitDescription() {
-        if (pDescHolder == null || detailInfo == null) return;
+        if (pDescHolder == null) return;
+        String ov = tmdbDetails != null && !tmdbDetails.overview.isEmpty() ? tmdbDetails.overview
+            : (detailInfo != null && detailInfo.overview != null ? detailInfo.overview.trim() : "");
+        if (ov.isEmpty() && detailInfo == null && tmdbDetails == null) return;
         pDescHolder.removeAllViews();
 
         LinearLayout card = new LinearLayout(this);
@@ -2909,31 +3111,36 @@ public class PlayerActivity extends Activity {
         hTxt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         hdr.addView(hTxt, new LinearLayout.LayoutParams(0, -2, 1));
         TextView arrow = new TextView(this);
-        arrow.setText(pDescExpanded ? "▲" : "▼");
+        arrow.setText(pDescExpanded ? "\u25B2" : "\u25BC");
         arrow.setTextColor(0x88FFFFFF);
         arrow.setTextSize(11);
         hdr.addView(arrow);
         card.addView(hdr);
 
         List<String> m = new ArrayList<>();
-        if (detailInfo.year != null && !detailInfo.year.isEmpty()) m.add(detailInfo.year);
-        if (detailInfo.runtime != null && !detailInfo.runtime.isEmpty()) m.add(detailInfo.runtime);
-        if (detailInfo.rating != null && !detailInfo.rating.isEmpty()) m.add("★ " + detailInfo.rating);
+        String yr = tmdbDetails != null && !tmdbDetails.year.isEmpty() ? tmdbDetails.year : (detailInfo != null ? detailInfo.year : "");
+        String rt = tmdbDetails != null && !tmdbDetails.runtime.isEmpty() ? tmdbDetails.runtime : (detailInfo != null ? detailInfo.runtime : "");
+        String rat = tmdbDetails != null && !tmdbDetails.rating.isEmpty() ? tmdbDetails.rating : (detailInfo != null ? detailInfo.rating : "");
+        if (yr != null && !yr.isEmpty() && !"null".equals(yr)) m.add(yr);
+        if (rt != null && !rt.isEmpty()) m.add(rt);
+        if (rat != null && !rat.isEmpty()) m.add("\u2605 " + rat);
         if (!m.isEmpty()) {
             TextView ml = new TextView(this);
-            ml.setText(String.join("  ·  ", m));
+            ml.setText(String.join("  \u00B7  ", m));
             ml.setTextColor(Home.MUTED);
             ml.setTextSize(12);
             ml.setPadding(0, dp(4), 0, 0);
             card.addView(ml);
         }
 
-        if (detailInfo.genres != null && !detailInfo.genres.isEmpty()) {
+        String gStr = tmdbDetails != null && !tmdbDetails.genresText.isEmpty() ? tmdbDetails.genresText
+            : (detailInfo != null && detailInfo.genres != null ? detailInfo.genres : "");
+        if (!gStr.isEmpty()) {
             HorizontalScrollView gs = new HorizontalScrollView(this);
             gs.setHorizontalScrollBarEnabled(false);
             LinearLayout gRow = new LinearLayout(this);
             gRow.setPadding(0, dp(8), 0, dp(2));
-            for (String g : detailInfo.genres.split("[,/\u00B7]")) {
+            for (String g : gStr.split("[,/\\u00B7]")) {
                 String clean = g.trim();
                 if (clean.isEmpty()) continue;
                 TextView gp = new TextView(this);
@@ -2950,7 +3157,16 @@ public class PlayerActivity extends Activity {
             card.addView(gs);
         }
 
-        String ov = detailInfo.overview != null ? detailInfo.overview.trim() : "";
+        if (tmdbDetails != null && !tmdbDetails.tagline.isEmpty()) {
+            TextView tg = new TextView(this);
+            tg.setText(tmdbDetails.tagline);
+            tg.setTextColor(0x99FFFFFF);
+            tg.setTextSize(12);
+            tg.setTypeface(null, android.graphics.Typeface.ITALIC);
+            tg.setPadding(0, dp(8), 0, 0);
+            card.addView(tg);
+        }
+
         if (!ov.isEmpty()) {
             TextView ovTxt = new TextView(this);
             ovTxt.setText(ov);
@@ -2966,11 +3182,16 @@ public class PlayerActivity extends Activity {
         }
 
         if (pDescExpanded) {
-            addDescFact(card, "Cast", detailInfo.cast);
-            addDescFact(card, "Director", detailInfo.director);
-            addDescFact(card, "Country", detailInfo.country);
-            addDescFact(card, "Status", detailInfo.status);
-            addDescFact(card, "Awards", detailInfo.awards);
+            if (tmdbDetails != null) {
+                addDescFact(card, "Languages", tmdbDetails.languages);
+                addDescFact(card, "Status", tmdbDetails.status);
+                addDescFact(card, "Rating", tmdbDetails.voteText);
+            }
+            if (detailInfo != null) {
+                addDescFact(card, "Director", detailInfo.director);
+                addDescFact(card, "Country", detailInfo.country);
+                addDescFact(card, "Awards", detailInfo.awards);
+            }
         }
 
         TextView moreTxt = new TextView(this);
@@ -3000,6 +3221,14 @@ public class PlayerActivity extends Activity {
         box.addView(tv);
     }
 
+    void renderPortraitCast() {
+        if (pCastHolder == null) return;
+        pCastHolder.removeAllViews();
+        if (tmdbDetails == null || tmdbDetails.cast.isEmpty()) return;
+        pCastHolder.addView(HannuTmdb.buildCastStrip(this, tmdbDetails.cast, true));
+    }
+
+    /** Active site's quick sub-servers (e.g. Edge, Prism, Comet, Flux...). */
     void renderPortraitServers() {
         if (pServersHolder == null) return;
         pServersHolder.removeAllViews();
@@ -3007,42 +3236,25 @@ public class PlayerActivity extends Activity {
         if (page == null || page.servers == null || page.servers.isEmpty()) return;
 
         TextView hint = new TextView(this);
-        hint.setText("If current server is not working, try a different one:");
+        hint.setText("Quick Source Streams:");
         hint.setTextColor(Home.MUTED);
         hint.setTextSize(12.5f);
         hint.setTypeface(null, android.graphics.Typeface.ITALIC);
-        hint.setPadding(dp(2), dp(6), 0, dp(8));
+        hint.setPadding(dp(2), dp(6), 0, dp(6));
         pServersHolder.addView(hint);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(12), dp(14), dp(14));
+        card.setPadding(dp(12), dp(10), dp(12), dp(12));
         GradientDrawable cbg = Home.rounded(0xFF15121C, dp(14));
         cbg.setStroke(dp(1), 0x1FFFFFFF);
         card.setBackground(cbg);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-        clp.bottomMargin = dp(14);
-
-        LinearLayout sh = new LinearLayout(this);
-        sh.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView sic = new ImageView(this);
-        sic.setImageResource(R.drawable.ic_shield_check);
-        sic.setColorFilter(Home.GREEN);
-        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(dp(18), dp(18));
-        silp.rightMargin = dp(8);
-        sh.addView(sic, silp);
-        TextView st = new TextView(this);
-        st.setText("All Servers");
-        st.setTextColor(Color.WHITE);
-        st.setTextSize(14);
-        st.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        sh.addView(st);
-        card.addView(sh);
+        clp.bottomMargin = dp(12);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
-        row.setPadding(0, dp(12), 0, 0);
 
         for (Map.Entry<String, String[]> e : page.servers.entrySet()) {
             String key = e.getKey();
@@ -3073,11 +3285,201 @@ public class PlayerActivity extends Activity {
         pServersHolder.addView(card, clp);
     }
 
+    /** Returns the exact 30 HANNUTV servers (Server 1..30) matching TitleActivity.options(). */
+    List<Sites.Site> siteServerOptions() {
+        boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime);
+        boolean isSeries = (tmdbDetails != null && tmdbDetails.isSeries) || (detailInfo != null && detailInfo.series()) || getIntent().getBooleanExtra("series", false);
+        List<Sites.Site> row = Sites.load().get(isAnime ? Cats.ANIME : isSeries ? Cats.TV : Cats.MOVIES);
+        if (isAnime && (row == null || row.isEmpty())) row = Sites.load().get(Cats.TV);
+        if (row != null) {
+            String kind = isAnime ? "anime" : isSeries ? "tv" : "movie";
+            row = new ArrayList<>(row);
+            row.sort(java.util.Comparator.comparing(s -> !Sites.hasLink(s.url, kind)));
+        }
+        List<Sites.Site> out = new ArrayList<>();
+        out.addAll(Sites.favorites());
+        if (row != null) for (Sites.Site s : row) if (!Sites.has(out, s.url) && out.size() < 30) out.add(s);
+        return Home.swapFirstTwo(out);
+    }
+
+    /** Renders ALL 30 HANNUTV Servers (Server 1 .. Server 30) directly inside Player UI so user can switch in 1 tap! */
+    void renderPortraitSiteServers() {
+        if (pSiteServersHolder == null || getIntent().hasExtra("mime")) return;
+        pSiteServersHolder.removeAllViews();
+        List<Sites.Site> sites = siteServerOptions();
+        if (sites.isEmpty()) return;
+
+        String activeUrl = getIntent().getStringExtra("siteUrl");
+        if (activeUrl == null) activeUrl = "";
+
+        TextView hint = new TextView(this);
+        hint.setText("If current server is not working, switch server here:");
+        hint.setTextColor(Home.MUTED);
+        hint.setTextSize(12.5f);
+        hint.setTypeface(null, android.graphics.Typeface.ITALIC);
+        hint.setPadding(dp(2), dp(4), 0, dp(8));
+        pSiteServersHolder.addView(hint);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+        GradientDrawable bbg = Home.rounded(0xFF15121C, dp(14));
+        bbg.setStroke(dp(1), 0x1FFFFFFF);
+        box.setBackground(bbg);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.bottomMargin = dp(14);
+
+        LinearLayout sh = new LinearLayout(this);
+        sh.setGravity(Gravity.CENTER_VERTICAL);
+        sh.setPadding(dp(2), 0, 0, dp(10));
+        ImageView sic = new ImageView(this);
+        sic.setImageResource(R.drawable.ic_shield_check);
+        sic.setColorFilter(Home.GREEN);
+        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        silp.rightMargin = dp(8);
+        sh.addView(sic, silp);
+        TextView st = new TextView(this);
+        st.setText("All Servers (" + sites.size() + ")");
+        st.setTextColor(Color.WHITE);
+        st.setTextSize(14);
+        st.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        sh.addView(st);
+        box.addView(sh);
+
+        // Horizontal compact 2-row grid or scrollable server cards (shows Server 1..30 with real favicons & tags!)
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+
+        for (int i = 0; i < sites.size(); i += 2) {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            for (int r = 0; r < 2 && (i + r) < sites.size(); r++) {
+                int num = i + r + 1;
+                Sites.Site s = sites.get(i + r);
+                boolean active = s.url.equals(activeUrl);
+
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(11), dp(8), dp(11), dp(8));
+                GradientDrawable cbg = Home.rounded(active ? Home.CARD_HI : Home.CARD, dp(12));
+                if (active) cbg.setStroke(dp(2), Home.ACCENT);
+                card.setBackground(cbg);
+
+                LinearLayout top = new LinearLayout(this);
+                top.setGravity(Gravity.CENTER_VERTICAL);
+                FrameLayout favBox = new FrameLayout(this);
+                favBox.setBackground(Home.rounded(Home.colorFor("Server " + num), dp(6)));
+                TextView numTxt = new TextView(this);
+                numTxt.setText(String.valueOf(num));
+                numTxt.setTextColor(0xDDFFFFFF);
+                numTxt.setTextSize(11);
+                numTxt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                numTxt.setGravity(Gravity.CENTER);
+                favBox.addView(numTxt, new FrameLayout.LayoutParams(-1, -1));
+                ImageView favImg = new ImageView(this);
+                String host = String.valueOf(Uri.parse(s.url).getHost());
+                favBox.addView(favImg, new FrameLayout.LayoutParams(-1, -1));
+                HannuTmdb.loadInto(favImg, numTxt, "https://www.google.com/s2/favicons?domain=" + host + "&sz=64", dp(24));
+                LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dp(22), dp(22));
+                flp.rightMargin = dp(8);
+                top.addView(favBox, flp);
+
+                TextView nm = new TextView(this);
+                nm.setText("Server " + num);
+                nm.setTextColor(active ? Home.ACCENT : Color.WHITE);
+                nm.setTextSize(13.5f);
+                nm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                nm.setSingleLine();
+                top.addView(nm);
+                card.addView(top);
+
+                TextView tags = new TextView(this);
+                tags.setText(Home.cleanServerTags(s.tags));
+                tags.setTextColor(Home.MUTED);
+                tags.setTextSize(10.5f);
+                tags.setSingleLine();
+                tags.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                tags.setPadding(0, dp(3), 0, 0);
+                card.addView(tags);
+
+                card.setOnClickListener(v -> switchToSiteServer(s, num));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(158), -2);
+                clp.rightMargin = dp(8);
+                if (r == 0) clp.bottomMargin = dp(8);
+                col.addView(card, clp);
+            }
+            cols.addView(col);
+        }
+        hs.addView(cols);
+        box.addView(hs);
+        pSiteServersHolder.addView(box, blp);
+    }
+
+    void tryNextSiteServer() {
+        List<Sites.Site> sites = siteServerOptions();
+        if (sites.isEmpty()) { finish(); return; }
+        String activeUrl = String.valueOf(getIntent().getStringExtra("siteUrl"));
+        int idx = 0;
+        for (int i = 0; i < sites.size(); i++) {
+            if (sites.get(i).url.equals(activeUrl)) { idx = (i + 1) % sites.size(); break; }
+        }
+        switchToSiteServer(sites.get(idx), idx + 1);
+    }
+
+    void switchToSiteServer(Sites.Site s, int serverNum) {
+        if (s == null) return;
+        boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime);
+        App.prefs.edit().putString(isAnime ? "watchsite:anime" : "watchsite", s.url).apply();
+        if (player != null && !serverFailedMode) {
+            carryMs = player.getCurrentPosition();
+            carryAt = SystemClock.elapsedRealtime();
+        }
+        Catalog.Title t = detailInfo != null ? detailInfo : new Catalog.Title();
+        if (t.id == null || t.id.isEmpty()) t.id = String.valueOf(getIntent().getStringExtra("imdb"));
+        if (t.name == null || t.name.isEmpty()) t.name = title != null ? Home.cleanDisplayTitle(title.getText().toString()) : "";
+        if (t.type == null || t.type.isEmpty()) t.type = ((tmdbDetails != null && tmdbDetails.isSeries) || getIntent().getBooleanExtra("series", false)) ? "series" : "movie";
+        if (t.year == null || t.year.isEmpty()) t.year = String.valueOf(getIntent().getStringExtra("year"));
+        if (t.tmdb == null || t.tmdb.isEmpty()) t.tmdb = tmdbDetails != null && tmdbDetails.tmdbId > 0 ? String.valueOf(tmdbDetails.tmdbId) : String.valueOf(getIntent().getStringExtra("tmdb"));
+        t.anime = isAnime;
+
+        String link = Sites.deeplink(s.url, t);
+        int[] pe = pageEpisode();
+        int sec = pe != null ? pe[0] : getIntent().getIntExtra("season", 0);
+        int ep = pe != null ? pe[1] : getIntent().getIntExtra("episode", 0);
+
+        Intent next = WebActivity.open(this, s.name, s.url, link != null ? link : s.url)
+            .putExtra("stealth", true)
+            .putExtra("imdb", t.id)
+            .putExtra("tmdb", t.tmdb)
+            .putExtra("series", t.series())
+            .putExtra("anime", t.anime)
+            .putExtra("name", t.name)
+            .putExtra("year", t.year)
+            .putExtra("poster", t.poster != null ? t.poster : getIntent().getStringExtra("poster"))
+            .putExtra("season", sec)
+            .putExtra("episode", ep);
+        if (link != null) next.putExtra("play", !t.series());
+        else next.putExtra("q", t.name).putExtra("year", t.year);
+
+        Toast.makeText(this, "Switching to Server " + serverNum + "...", Toast.LENGTH_SHORT).show();
+        if (WebActivity.active != null) WebActivity.active.finish();
+        keepWeb = true;
+        startActivity(next);
+        finish();
+    }
+
+    /** Seasons & Episodes Strip (works from BOTH Cinemeta AND TMDB Season API so EVERY series ALWAYS shows Seasons & Episodes!). */
     void renderPortraitEpisodes() {
-        if (pEpisodesHolder == null || seriesInfo == null || seriesInfo.episodes.isEmpty()) return;
+        if (pEpisodesHolder == null) return;
+        boolean hasCinemeta = seriesInfo != null && !seriesInfo.episodes.isEmpty();
+        boolean hasTmdb = tmdbDetails != null && tmdbDetails.isSeries;
+        if (!hasCinemeta && !hasTmdb) return;
         pEpisodesHolder.removeAllViews();
 
-        int maxSeasons = Catalog.seasons(seriesInfo);
+        int maxSeasons = Math.max(hasCinemeta ? Catalog.seasons(seriesInfo) : 0, hasTmdb ? tmdbDetails.totalSeasons : 0);
+        if (maxSeasons < 1) maxSeasons = 1;
         if (pSelectedSeason < 1 || pSelectedSeason > maxSeasons) pSelectedSeason = 1;
         int[] pe = pageEpisode();
 
@@ -3092,23 +3494,35 @@ public class PlayerActivity extends Activity {
         head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         hdr.addView(head, new LinearLayout.LayoutParams(0, -2, 1));
 
-        if (maxSeasons > 1) {
-            TextView sBtn = new TextView(this);
-            sBtn.setText(String.format(Locale.US, "Season %02d  ▼", pSelectedSeason));
-            sBtn.setTextColor(Color.WHITE);
-            sBtn.setTextSize(13);
-            sBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            sBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
-            GradientDrawable sbg = Home.rounded(0xFF1A1721, dp(18));
-            sbg.setStroke(dp(1), 0x44FFFFFF);
-            sBtn.setBackground(sbg);
-            sBtn.setOnClickListener(v -> {
-                String[] names = new String[maxSeasons];
-                for (int s = 1; s <= maxSeasons; s++) names[s - 1] = String.format(Locale.US, "Season %02d", s) + (s == pSelectedSeason ? "  ✓" : "");
-                sheet("Select Season", names, (d, idx) -> { pSelectedSeason = idx + 1; renderPortraitEpisodes(); });
+        TextView sBtn = new TextView(this);
+        sBtn.setText(String.format(Locale.US, "Season %02d  \u25BC", pSelectedSeason));
+        sBtn.setTextColor(Color.WHITE);
+        sBtn.setTextSize(13);
+        sBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        sBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
+        GradientDrawable sbg = Home.rounded(0xFF1A1721, dp(18));
+        sbg.setStroke(dp(1), 0x44FFFFFF);
+        sBtn.setBackground(sbg);
+        final int totalS = maxSeasons;
+        sBtn.setOnClickListener(v -> {
+            String[] names = new String[totalS];
+            for (int s = 1; s <= totalS; s++) names[s - 1] = String.format(Locale.US, "Season %02d", s) + (s == pSelectedSeason ? "  \u2713" : "");
+            sheet("Select Season (" + totalS + " Available)", names, (d, idx) -> {
+                pSelectedSeason = idx + 1;
+                if (tmdbDetails != null && tmdbDetails.tmdbId > 0) {
+                    App.io.execute(() -> {
+                        List<HannuTmdb.EpItem> fetched = HannuTmdb.fetchSeasonEpisodes(tmdbDetails.tmdbId, pSelectedSeason);
+                        runOnUiThread(() -> {
+                            if (isFinishing()) return;
+                            tmdbSeasonEps = new ArrayList<>(fetched);
+                            renderPortraitEpisodes();
+                        });
+                    });
+                }
+                renderPortraitEpisodes();
             });
-            hdr.addView(sBtn);
-        }
+        });
+        hdr.addView(sBtn);
         pEpisodesHolder.addView(hdr);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -3116,59 +3530,78 @@ public class PlayerActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setPadding(0, 0, 0, dp(14));
 
-        for (Catalog.Episode ep : seriesInfo.episodes) {
-            if (ep.season != pSelectedSeason) continue;
-            boolean isCur = pe != null && pe[0] == ep.season && pe[1] == ep.number;
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            GradientDrawable bg = Home.rounded(Home.CARD, dp(10));
-            bg.setStroke(dp(isCur ? 2 : 1), isCur ? Home.ACCENT : 0x1FFFFFFF);
-            card.setBackground(bg);
-            card.setClipToOutline(true);
-
-            FrameLayout art = new FrameLayout(this);
-            art.setBackgroundColor(0xFF282431);
-            ImageView iv = new ImageView(this);
-            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            art.addView(iv, new FrameLayout.LayoutParams(-1, -1));
-            if (ep.thumb != null && ep.thumb.startsWith("http")) loadStill(iv, ep.thumb, dp(156));
-            ImageView plIc = new ImageView(this);
-            plIc.setImageResource(R.drawable.ic_p_play);
-            plIc.setColorFilter(isCur ? Home.ACCENT : 0xDDFFFFFF);
-            art.addView(plIc, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
-            card.addView(art, new LinearLayout.LayoutParams(dp(156), dp(88)));
-
-            TextView en = new TextView(this);
-            en.setText("E" + ep.number + (ep.title.isEmpty() ? "" : " · " + ep.title));
-            en.setTextColor(isCur ? Home.ACCENT : Color.WHITE);
-            en.setTextSize(12);
-            en.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            en.setSingleLine();
-            en.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            en.setPadding(dp(8), dp(7), dp(8), dp(8));
-            card.addView(en, new LinearLayout.LayoutParams(dp(156), -2));
-
-            card.setOnClickListener(v -> { if (!isCur) playEpisode(ep.season, ep.number); });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.rightMargin = dp(10);
-            row.addView(card, lp);
+        // Prefer TMDB season episodes (richer HD stills & names), fallback to Cinemeta episodes
+        if (tmdbSeasonEps != null && !tmdbSeasonEps.isEmpty() && tmdbSeasonEps.get(0).season == pSelectedSeason) {
+            for (HannuTmdb.EpItem ep : tmdbSeasonEps) {
+                boolean isCur = pe != null && pe[0] == ep.season && pe[1] == ep.number;
+                row.addView(buildEpisodeCard(ep.season, ep.number, ep.name, ep.still, isCur));
+            }
+        } else if (hasCinemeta) {
+            for (Catalog.Episode ep : seriesInfo.episodes) {
+                if (ep.season != pSelectedSeason) continue;
+                boolean isCur = pe != null && pe[0] == ep.season && pe[1] == ep.number;
+                row.addView(buildEpisodeCard(ep.season, ep.number, ep.title, ep.thumb, isCur));
+            }
         }
         hs.addView(row);
         pEpisodesHolder.addView(hs);
     }
 
-    void renderPortraitSuggestions(List<Catalog.Title> list) {
-        if (pSuggestHolder == null) return;
+    LinearLayout buildEpisodeCard(int s, int n, String epTitle, String thumb, boolean isCur) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = Home.rounded(Home.CARD, dp(10));
+        bg.setStroke(dp(isCur ? 2 : 1), isCur ? Home.ACCENT : 0x1FFFFFFF);
+        card.setBackground(bg);
+        card.setClipToOutline(true);
+
+        FrameLayout art = new FrameLayout(this);
+        art.setBackgroundColor(0xFF282431);
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        art.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+        if (thumb != null && thumb.startsWith("http")) loadStill(iv, thumb, dp(160));
+        ImageView plIc = new ImageView(this);
+        plIc.setImageResource(R.drawable.ic_p_play);
+        plIc.setColorFilter(isCur ? Home.ACCENT : 0xDDFFFFFF);
+        art.addView(plIc, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
+        card.addView(art, new LinearLayout.LayoutParams(dp(160), dp(90)));
+
+        TextView en = new TextView(this);
+        en.setText("E" + n + (epTitle == null || epTitle.isEmpty() ? "" : " \u00B7 " + epTitle));
+        en.setTextColor(isCur ? Home.ACCENT : Color.WHITE);
+        en.setTextSize(12);
+        en.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        en.setSingleLine();
+        en.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        en.setPadding(dp(8), dp(7), dp(8), dp(8));
+        card.addView(en, new LinearLayout.LayoutParams(dp(160), -2));
+
+        card.setOnClickListener(v -> {
+            if (isCur) return;
+            if (WebActivity.active != null) playEpisode(s, n);
+            else {
+                // Re-open on active server for that episode
+                List<Sites.Site> sites = siteServerOptions();
+                if (!sites.isEmpty()) {
+                    getIntent().putExtra("season", s).putExtra("episode", n);
+                    switchToSiteServer(sites.get(0), 1);
+                }
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.rightMargin = dp(10);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    /** Renders REAL Related Movies & Series (TMDB recommendations + similar + same-genre) below the player! */
+    void renderPortraitRelated() {
+        if (pSuggestHolder == null || tmdbDetails == null || tmdbDetails.related.isEmpty()) return;
         pSuggestHolder.removeAllViews();
-        String curId = detailInfo != null ? detailInfo.id : String.valueOf(getIntent().getStringExtra("imdb"));
-        List<Catalog.Title> shown = new ArrayList<>();
-        for (Catalog.Title t : list) {
-            if (t.id != null && !t.id.equals(curId) && shown.size() < 20) shown.add(t);
-        }
-        if (shown.isEmpty()) return;
 
         TextView head = new TextView(this);
-        head.setText("Suggested Movies & Shows");
+        head.setText("More Like This");
         head.setTextColor(Color.WHITE);
         head.setTextSize(17);
         head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -3179,34 +3612,49 @@ public class PlayerActivity extends Activity {
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
 
-        for (Catalog.Title t : shown) {
+        for (HannuTmdb.TitleCard tc : tmdbDetails.related) {
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             FrameLayout art = new FrameLayout(this);
-            art.setBackground(Home.rounded(Home.colorFor(t.name), dp(10)));
+            art.setBackground(Home.rounded(Home.colorFor(tc.title), dp(10)));
             art.setClipToOutline(true);
             ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
             art.addView(iv, new FrameLayout.LayoutParams(-1, -1));
-            if (t.poster != null && t.poster.startsWith("http")) loadStill(iv, t.poster, dp(108));
-            card.addView(art, new LinearLayout.LayoutParams(dp(108), dp(160)));
+            if (!tc.poster.isEmpty()) loadStill(iv, tc.poster, dp(110));
+
+            if (!tc.rating.isEmpty()) {
+                TextView rt = new TextView(this);
+                rt.setText("\u2605 " + tc.rating);
+                rt.setTextColor(Home.AMBER);
+                rt.setTextSize(9.5f);
+                rt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                rt.setPadding(dp(5), dp(2), dp(5), dp(2));
+                rt.setBackground(Home.rounded(0xCC0E0C13, dp(5)));
+                FrameLayout.LayoutParams rp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+                rp.setMargins(0, 0, dp(5), dp(5));
+                art.addView(rt, rp);
+            }
+            card.addView(art, new LinearLayout.LayoutParams(dp(110), dp(164)));
 
             TextView nm = new TextView(this);
-            nm.setText(t.name);
-            nm.setTextColor(0xDDFFFFFF);
+            nm.setText(tc.title);
+            nm.setTextColor(Color.WHITE);
             nm.setTextSize(11.5f);
+            nm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             nm.setSingleLine();
             nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
             nm.setPadding(dp(2), dp(5), dp(2), 0);
-            card.addView(nm, new LinearLayout.LayoutParams(dp(108), -2));
+            card.addView(nm, new LinearLayout.LayoutParams(dp(110), -2));
 
-            card.setOnClickListener(v -> {
-                startActivity(new Intent(this, TitleActivity.class)
-                    .putExtra("id", t.id).putExtra("type", t.type).putExtra("name", t.name)
-                    .putExtra("year", t.year).putExtra("poster", t.poster)
-                    .putExtra("anime", t.anime).putExtra("tmdb", t.tmdb));
-                finish();
-            });
+            TextView yr = new TextView(this);
+            yr.setText(tc.year);
+            yr.setTextColor(Home.MUTED);
+            yr.setTextSize(10);
+            yr.setPadding(dp(2), 0, dp(2), 0);
+            card.addView(yr, new LinearLayout.LayoutParams(dp(110), -2));
+
+            card.setOnClickListener(v -> HannuTmdb.openCard(this, tc, true));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
             lp.rightMargin = dp(10);
             row.addView(card, lp);

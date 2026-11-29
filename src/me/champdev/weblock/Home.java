@@ -76,7 +76,7 @@ public class Home extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (App.tv && getClass() == Home.class) {
+        if (App.tv && getClass() == Home.class && !getIntent().getBooleanExtra("tvIptv", false)) {
             tvQrOnly = true;
             buildTvQrOnlyScreen();
             return;
@@ -137,7 +137,7 @@ public class Home extends Activity {
                 return false;
             });
         }
-        if (tabs() && state == null) tab = 0;
+        if (tabs() && state == null) tab = getIntent().getBooleanExtra("tvIptv", false) ? 5 : 0;
         setContentView(withNav(sv));
         Warp.listeners.add(warpChanged);
 
@@ -259,23 +259,122 @@ public class Home extends Activity {
         info.addView(readyPill, new LinearLayout.LayoutParams(-2, -2));
 
         card.addView(info);
-        root.addView(card, new LinearLayout.LayoutParams(-2, -2));
+
+        // Right-side "Live TV Watch" Card -> Press OK on TV remote to open Live IPTV directly without scanning!
+        LinearLayout liveCard = new LinearLayout(this);
+        liveCard.setOrientation(LinearLayout.VERTICAL);
+        liveCard.setGravity(Gravity.CENTER);
+        liveCard.setPadding(dp(28), dp(26), dp(28), dp(26));
+        GradientDrawable liveIdle = rounded(CARD, dp(22));
+        liveIdle.setStroke(dp(1), 0x33FFFFFF);
+        GradientDrawable liveFocus = rounded(CARD_HI, dp(22));
+        liveFocus.setStroke(dp(3), Color.WHITE);
+        StateListDrawable liveBg = new StateListDrawable();
+        liveBg.addState(new int[]{android.R.attr.state_focused}, liveFocus);
+        liveBg.addState(new int[0], liveIdle);
+        liveCard.setBackground(liveBg);
+        liveCard.setFocusable(true);
+        liveCard.setFocusableInTouchMode(true);
+        liveCard.setClickable(true);
+        liveCard.setOnFocusChangeListener((v, has) ->
+            v.animate().scaleX(has ? 1.05f : 1f).scaleY(has ? 1.05f : 1f).setDuration(140).start());
+
+        FrameLayout icWrap = new FrameLayout(this);
+        icWrap.setBackground(rounded(0x29FF3B5C, dp(32)));
+        ImageView liveIc = new ImageView(this);
+        liveIc.setImageResource(R.drawable.ic_live);
+        liveIc.setColorFilter(ACCENT);
+        icWrap.addView(liveIc, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
+        LinearLayout.LayoutParams iclp = new LinearLayout.LayoutParams(dp(64), dp(64));
+        iclp.bottomMargin = dp(14);
+        liveCard.addView(icWrap, iclp);
+
+        TextView liveTitle = text("Live TV Watch", 22, TEXT, true);
+        liveTitle.setGravity(Gravity.CENTER);
+        liveCard.addView(liveTitle);
+
+        TextView liveSub = text("Watch Free IPTV Channels\ndirectly without scanning", 13.5f, MUTED, false);
+        liveSub.setGravity(Gravity.CENTER);
+        liveSub.setLineSpacing(dp(3), 1.0f);
+        liveSub.setPadding(0, dp(8), 0, dp(18));
+        liveCard.addView(liveSub);
+
+        TextView liveBtn = text("Open Live TV  ▶", 15, Color.WHITE, true);
+        liveBtn.setPadding(dp(22), dp(11), dp(22), dp(11));
+        liveBtn.setBackground(rounded(ACCENT, dp(24)));
+        liveCard.addView(liveBtn);
+
+        liveCard.setOnClickListener(v -> startActivity(new Intent(this, Home.class).putExtra("tvIptv", true)));
+
+        // Row holding QR Card on Left + Live TV Watch Card on Right
+        LinearLayout mainRow = new LinearLayout(this);
+        mainRow.setOrientation(LinearLayout.HORIZONTAL);
+        mainRow.setGravity(Gravity.CENTER);
+        mainRow.setClipChildren(false);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -1);
+        clp.rightMargin = dp(24);
+        mainRow.addView(card, clp);
+        mainRow.addView(liveCard, new LinearLayout.LayoutParams(dp(270), -1));
+
+        root.setClipChildren(false);
+        root.addView(mainRow, new LinearLayout.LayoutParams(-2, -2));
+
+        // Preload Sources & IPTV channels in background so Live TV Watch opens instantly with all channels!
+        if (!App.prefs.contains("sourcesVersion")) Warp.whenSettled(() -> App.io.execute(Sources::migrate));
+        if (Iptv.stale() || Iptv.all().isEmpty()) Warp.whenSettled(() -> App.io.execute(Iptv::refresh));
 
         setContentView(root);
+        liveCard.post(liveCard::requestFocus);
     }
 
     void hannuStart(Bundle state) {
         HannuNotifs.ensureChannel(this);
         HannuNotifs.fromIntent(this, getIntent());
+        handleDeepLink(getIntent());
         if (state == null && !App.tv && android.os.Build.VERSION.SDK_INT >= 33
             && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFY);
     }
 
+    /** Opens a shared HANNUTV movie/series link directly inside the app (hannutv://open?... or https://hannutv.blogspot.com/?hannu_play=1...). */
+    void handleDeepLink(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        String scheme = data.getScheme() == null ? "" : data.getScheme().toLowerCase(java.util.Locale.ROOT);
+        boolean isCustom = "hannutv".equals(scheme);
+        boolean isWebLink = ("http".equals(scheme) || "https".equals(scheme)) && ("1".equals(data.getQueryParameter("hannu_play")) || data.getQueryParameter("hannu_id") != null);
+        if (!isCustom && !isWebLink) return;
+
+        String id = data.getQueryParameter("id");
+        if (id == null || id.isEmpty()) id = data.getQueryParameter("hannu_id");
+        String tmdb = data.getQueryParameter("tmdb");
+        String type = data.getQueryParameter("type");
+        String name = data.getQueryParameter("name");
+        int s = 0, e = 0;
+        try { if (data.getQueryParameter("s") != null) s = Integer.parseInt(data.getQueryParameter("s")); } catch (Exception ignored) { }
+        try { if (data.getQueryParameter("e") != null) e = Integer.parseInt(data.getQueryParameter("e")); } catch (Exception ignored) { }
+        if ((id == null || id.isEmpty()) && (tmdb == null || tmdb.isEmpty()) && (name == null || name.isEmpty())) return;
+
+        intent.setData(null);   // consume once so rotation doesn't re-trigger
+        Intent open = new Intent(this, TitleActivity.class)
+            .putExtra("id", id != null && !id.isEmpty() ? id : (tmdb != null ? "tmdb:" + tmdb : ""))
+            .putExtra("tmdb", tmdb != null ? tmdb : "")
+            .putExtra("type", ("tv".equalsIgnoreCase(type) || "series".equalsIgnoreCase(type)) ? "series" : "movie")
+            .putExtra("name", name != null ? name : "")
+            .putExtra("season", s)
+            .putExtra("episode", e)
+            .putExtra("autoPlay", true);
+        startActivity(open);
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (getClass() == Home.class) HannuNotifs.fromIntent(this, intent);
+        if (getClass() == Home.class) {
+            HannuNotifs.fromIntent(this, intent);
+            handleDeepLink(intent);
+        }
     }
 
     @Override protected void onResume() {
@@ -1158,6 +1257,7 @@ public class Home extends Activity {
 
     @Override public void onBackPressed() {
         if (tvQrOnly) { super.onBackPressed(); return; }
+        if (App.tv && getIntent().getBooleanExtra("tvIptv", false)) { finish(); return; }
         if (tabs() && tab != 0) selectTab(0);
         else super.onBackPressed();
     }

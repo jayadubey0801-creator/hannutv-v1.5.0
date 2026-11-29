@@ -51,8 +51,8 @@ public class AdActivity extends Activity {
 
     // <-- Paste your Active Smartlink_1 and Smartlink_2 URLs here (from Adsterra COPY LINK) -->
     static final String[] SMARTLINKS = {
-        "https://asiafilm.org/4/6a0072dfddbd45e6f448fa2a00d2df90",
-        "https://asiafilm.org/4/6a0072dfddbd45e6f448fa2a00d2df90"
+        "https://asiafilm.org/4/cd38115c48f65acb2f111de1cdc402e5",
+        "https://asiafilm.org/4/4d454525b12b624de4c11ab30df727f9"
     };
 
     private static int nextLinkIdx = 0;

@@ -750,10 +750,14 @@ public class WebActivity extends Activity {
         Intent in = getIntent();
         String cleanName = Home.cleanDisplayTitle(in.getStringExtra("name"));
         if (cleanName.isEmpty()) cleanName = Home.cleanDisplayTitle(History.cleanTitle(String.valueOf(web.getTitle()), String.valueOf(site)));
+        String posterOut = in.getStringExtra("poster");
+        if (posterOut == null || posterOut.isEmpty()) posterOut = lastPoster;
         startActivityForResult(PlayerActivity.open(this, h.url, h.dash, hd, sniffer.subtitles(), cleanName.isEmpty() ? "HANNUTV" : cleanName)
             .putExtra("pageTitle", String.valueOf(web.getTitle())).putExtra("pageUrl", String.valueOf(web.getUrl())).putExtra("site", site)
-            .putExtra("siteUrl", siteUrl).putExtra("image", lastPoster)
-            .putExtra("imdb", in.getStringExtra("imdb")).putExtra("series", in.getBooleanExtra("series", false))
+            .putExtra("siteUrl", siteUrl).putExtra("image", lastPoster).putExtra("poster", posterOut)
+            .putExtra("imdb", in.getStringExtra("imdb")).putExtra("tmdb", in.getStringExtra("tmdb"))
+            .putExtra("year", in.getStringExtra("year")).putExtra("anime", in.getBooleanExtra("anime", false))
+            .putExtra("series", in.getBooleanExtra("series", false))
             .putExtra("season", in.getIntExtra("season", 0)).putExtra("episode", in.getIntExtra("episode", 0)), REQ_PLAY);
     }
 
@@ -1238,19 +1242,44 @@ public class WebActivity extends Activity {
         opening.setVisibility(View.VISIBLE);
         App.main.removeCallbacks(openingGiveUp);
         openingGiveUp = () -> fail(giveUp);
-        App.main.postDelayed(openingGiveUp, stealthMode ? (App.tv ? 38000 : 28000) : 40000);
+        App.main.postDelayed(openingGiveUp, stealthMode ? (App.tv ? 32000 : 20000) : 40000);
     }
 
     void fail(String note) {
         if (isFinishing()) return;
         if (stealthMode) {
+            App.main.removeCallbacks(openingGiveUp);
+            if (!App.tv) {
+                Intent in = getIntent();
+                String cleanName = Home.cleanDisplayTitle(in.getStringExtra("name"));
+                if (cleanName.isEmpty()) cleanName = Home.cleanDisplayTitle(History.cleanTitle(String.valueOf(web.getTitle()), String.valueOf(site)));
+                Intent failedPlayer = new Intent(this, PlayerActivity.class)
+                    .putExtra("serverFailed", true)
+                    .putExtra("url", "")
+                    .putExtra("title", cleanName.isEmpty() ? "HANNUTV" : cleanName)
+                    .putExtra("pageTitle", String.valueOf(web.getTitle()))
+                    .putExtra("pageUrl", String.valueOf(web.getUrl()))
+                    .putExtra("site", site)
+                    .putExtra("siteUrl", siteUrl)
+                    .putExtra("poster", in.getStringExtra("poster"))
+                    .putExtra("image", lastPoster)
+                    .putExtra("imdb", in.getStringExtra("imdb"))
+                    .putExtra("tmdb", in.getStringExtra("tmdb"))
+                    .putExtra("year", in.getStringExtra("year"))
+                    .putExtra("anime", in.getBooleanExtra("anime", false))
+                    .putExtra("series", in.getBooleanExtra("series", false))
+                    .putExtra("season", in.getIntExtra("season", 0))
+                    .putExtra("episode", in.getIntExtra("episode", 0));
+                startActivity(failedPlayer);
+                finish();
+                return;
+            }
             if (openingSpinner != null) openingSpinner.setVisibility(View.GONE);
-            openingText.setText("This server is currently busy.\nPlease try another server.");
+            openingText.setText("Change your server\nThis server does not have this title right now.");
             if (openingRetryBtn != null) {
                 openingRetryBtn.setVisibility(View.VISIBLE);
                 openingRetryBtn.requestFocus();
             }
-            App.main.removeCallbacks(openingGiveUp);
             return;
         }
         if (opening.getVisibility() != View.VISIBLE) { if (note != null) toast(note); return; }
