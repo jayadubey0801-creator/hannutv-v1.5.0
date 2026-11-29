@@ -1138,10 +1138,11 @@ public class PlayerActivity extends Activity {
     void refreshChips() {
         if (player == null) return;
         Tracks t = player.getCurrentTracks();
-        WebActivity page = WebActivity.active;
+        Map<String, String[]> pageServersMap = activePageServers();
+        Map<String, String[]> pageQualitiesMap = activePageQualities();
         String cur = "";
-        if (page != null) for (String[] v : page.servers.values()) if (!v[1].isEmpty()) cur = v[0];
-        show(chipServers, page != null && !page.servers.isEmpty(), cur.isEmpty() ? App.t(R.string.player_servers) : App.t(R.string.player_servers_now, cur));
+        for (String[] v : pageServersMap.values()) if (!v[1].isEmpty()) cur = v[0];
+        show(chipServers, !pageServersMap.isEmpty(), cur.isEmpty() ? App.t(R.string.player_servers) : App.t(R.string.player_servers_now, cur));
         int video = 0, audio = 0, text = 0;
         String audioNow = "", textNow = null;
         for (Tracks.Group g : t.getGroups()) {
@@ -1158,9 +1159,8 @@ public class PlayerActivity extends Activity {
         float rate = vf != null && vf.frameRate > 0 ? vf.frameRate : measuredFps;
         String h = vf == null ? "" : qualityLabel(vf.height, rate);
         String pq = "";
-        if (page != null) for (String[] v : page.qualities.values()) if (!v[1].isEmpty()) pq = v[0];
-        if (video <= 1 && page != null && !page.qualities.isEmpty()) {
-            // The page's own quality list
+        for (String[] v : pageQualitiesMap.values()) if (!v[1].isEmpty()) pq = v[0];
+        if (video <= 1 && !pageQualitiesMap.isEmpty()) {
             show(chipQuality, true, App.t(R.string.player_quality_now, pq.isEmpty() ? (h.isEmpty() ? App.t(R.string.player_auto) : h) : pq));
         } else show(chipQuality, video > 1, App.t(R.string.player_quality_now, manual ? h : h.isEmpty() ? App.t(R.string.player_auto) : App.t(R.string.player_auto_quality, h)));
         show(chipAudio, audio > 1, App.t(R.string.player_audio_now, audioNow));
@@ -1733,18 +1733,70 @@ public class PlayerActivity extends Activity {
         return (s == (int) s ? String.valueOf((int) s) : String.valueOf(s)) + "x";
     }
 
-    // The page's own server list, read from the page when the stream started
-    void pickServer() {
+    Map<String, String[]> activePageServers() {
         WebActivity page = WebActivity.active;
-        if (page == null) { pickFromPage(null, App.t(R.string.player_servers), App.t(R.string.player_no_servers)); return; }
-        pickFromPage(page.servers, App.t(R.string.player_servers), App.t(R.string.player_no_servers));
+        if (page != null && page.servers != null && !page.servers.isEmpty()) return page.servers;
+        return StreamPreloader.hasLivePage() ? StreamPreloader.liveServers() : Collections.emptyMap();
+    }
+
+    Map<String, String[]> activePageQualities() {
+        WebActivity page = WebActivity.active;
+        if (page != null && page.qualities != null && !page.qualities.isEmpty()) return page.qualities;
+        return StreamPreloader.hasLivePage() ? StreamPreloader.liveQualities() : Collections.emptyMap();
+    }
+
+    Map<String, String[]> activePageAudios() {
+        WebActivity page = WebActivity.active;
+        if (page != null && page.audios != null && !page.audios.isEmpty()) return page.audios;
+        return StreamPreloader.hasLivePage() ? StreamPreloader.liveAudios() : Collections.emptyMap();
+    }
+
+    void triggerPageOption(String key, String kind, String label) {
+        if (player != null && !serverFailedMode) {
+            carryMs = player.getCurrentPosition();
+            carryAt = SystemClock.elapsedRealtime();
+            try { player.pause(); } catch (Throwable ignored) { }
+        }
+        WebActivity page = WebActivity.active;
+        if (page != null) {
+            page.switchServer(key);
+            keepWeb = true;
+            finish();
+            return;
+        }
+        if (StreamPreloader.hasLivePage()) {
+            showPreloadWaitOverlay("Switching to " + (label == null || label.isEmpty() ? "stream" : label) + "...");
+            StreamPreloader.attachHost(preloaderHost);
+            StreamPreloader.setStatusListener((msg, isReady) -> {
+                if (isFinishing() || !waitingPreloadMode) return;
+                if (preloadWaitText != null) preloadWaitText.setText("⚡  " + msg);
+            });
+            StreamPreloader.clickPageOption(key, kind, label, new StreamPreloader.ReadyCallback() {
+                @Override public void onStreamReady(StreamPreloader.HotResult result) {
+                    if (isFinishing()) return;
+                    adoptHotResult(result);
+                }
+                @Override public void onAllFailed(String message) {
+                    if (isFinishing()) return;
+                    showChangeServerOverlay();
+                }
+            });
+        }
+    }
+
+    // The page's own server list, read from the page when the stream started (works for BOTH WebActivity & StreamPreloader!)
+    void pickServer() {
+        pickFromPage(activePageServers(), "s", App.t(R.string.player_servers), App.t(R.string.player_no_servers));
     }
 
     // Quality: the stream's own choices if it has several, else the page's quality list (a page that serves one playlist per quality)
     void pickQuality() {
-        WebActivity page = WebActivity.active;
-        if (page != null && !page.qualities.isEmpty() && countVideo(player.getCurrentTracks()) <= 1) pickFromPage(byHeight(page.qualities), App.t(R.string.player_quality), App.t(R.string.player_no_quality));
-        else pickVideo(player.getCurrentTracks());
+        Map<String, String[]> pq = activePageQualities();
+        if (!pq.isEmpty() && (player == null || countVideo(player.getCurrentTracks()) <= 1)) {
+            pickFromPage(byHeight(pq), "q", App.t(R.string.player_quality), App.t(R.string.player_no_quality));
+        } else if (player != null) {
+            pickVideo(player.getCurrentTracks());
+        }
     }
 
     /** A page's qualities highest first ("Auto" and other words on top): sites list them in whatever order their menu has right now. */
@@ -1763,18 +1815,14 @@ public class PlayerActivity extends Activity {
         return !m.find() ? Integer.MAX_VALUE : m.group(1) != null ? Integer.parseInt(m.group(1)) : m.group(2).equals("4") ? 2160 : 4320;
     }
 
-    void pickFromPage(Map<String, String[]> list, String title, String none) {
-        WebActivity page = WebActivity.active;
-        if (page == null || list == null || list.isEmpty()) { say(none); return; }
-        List<String> keys = new ArrayList<>(list.keySet()), labels = new ArrayList<>();
-        for (String k : keys) labels.add(list.get(k)[0] + (list.get(k)[1].isEmpty() ? "" : "  \u2713"));
-        sheet(title, labels.toArray(new String[0]), (d, i) -> {
-            carryMs = player.getCurrentPosition();
-            carryAt = SystemClock.elapsedRealtime();
-            page.switchServer(keys.get(i));
-            keepWeb = true;
-            finish();
-        });
+    void pickFromPage(Map<String, String[]> list, String kind, String title, String none) {
+        if (list == null || list.isEmpty()) { say(none); return; }
+        List<String> keys = new ArrayList<>(list.keySet()), labels = new ArrayList<>(), rawLabels = new ArrayList<>();
+        for (String k : keys) {
+            rawLabels.add(list.get(k)[0]);
+            labels.add(list.get(k)[0] + (list.get(k)[1].isEmpty() ? "" : "  ✓"));
+        }
+        sheet(title, labels.toArray(new String[0]), (d, i) -> triggerPageOption(keys.get(i), kind, rawLabels.get(i)));
     }
 
     static int countVideo(Tracks t) {
@@ -2282,13 +2330,18 @@ public class PlayerActivity extends Activity {
         if (shelfOpen) { shelfOpen = false; showControls(); }   // the controls were held open for the strip: their timer runs again
     }
 
-    /** Sub / Dub: the page's own choice (a dropdown or toggle that frame.js found: label -> its key), else Sub and Dub by the site's address (key ""). */
+    /** Sub / Dub: the page's own choice (from WebActivity OR StreamPreloader), else Sub and Dub by site URL pattern. */
     Map<String, String> subDub() {
         Map<String, String> out = new java.util.LinkedHashMap<>();
-        WebActivity page = WebActivity.active;
-        if (page == null) return out;
-        if (page.audios.size() >= 2) for (Map.Entry<String, String[]> e : page.audios.entrySet()) out.put(e.getValue()[0], e.getKey());
-        else if (page.show != null && page.show.anime && Sites.hasAudioLink(page.siteUrl) && pageEpisode() != null) {
+        Map<String, String[]> auds = activePageAudios();
+        if (auds.size() >= 2) {
+            for (Map.Entry<String, String[]> e : auds.entrySet()) out.put(e.getValue()[0], e.getKey());
+            return out;
+        }
+        String sUrl = WebActivity.active != null ? WebActivity.active.siteUrl : String.valueOf(getIntent().getStringExtra("siteUrl"));
+        boolean isAnime = getIntent().getBooleanExtra("anime", false) || (detailInfo != null && detailInfo.anime)
+            || (WebActivity.active != null && WebActivity.active.show != null && WebActivity.active.show.anime);
+        if (isAnime && sUrl != null && sUrl.startsWith("http") && Sites.hasAudioLink(sUrl) && pageEpisode() != null) {
             out.put("Sub", "");
             out.put("Dub", "");
         }
@@ -2297,10 +2350,11 @@ public class PlayerActivity extends Activity {
 
     /** The Sub / Dub playing: the page's selected one, else the one picked for this site before, else Sub. */
     String subDubNow() {
-        WebActivity page = WebActivity.active;
-        if (page == null) return "";
-        for (String[] v : page.audios.values()) if (!v[1].isEmpty()) return v[0];
-        String want = App.prefs.getString("siteAudio:" + page.siteKey(), "");
+        for (String[] v : activePageAudios().values()) if (!v[1].isEmpty()) return v[0];
+        String sUrl = WebActivity.active != null ? WebActivity.active.siteUrl : String.valueOf(getIntent().getStringExtra("siteUrl"));
+        if (sUrl == null || !sUrl.startsWith("http")) return "";
+        String key = WebActivity.siteOf(String.valueOf(Uri.parse(sUrl).getHost()));
+        String want = App.prefs.getString("siteAudio:" + key, "");
         return want.isEmpty() ? "Sub" : want;
     }
 
@@ -2316,27 +2370,43 @@ public class PlayerActivity extends Activity {
             return;
         }
         List<String> shown = new ArrayList<>();
-        for (String l : labels) shown.add(l + (l.equalsIgnoreCase(now) ? "  \u2713" : ""));
+        for (String l : labels) shown.add(l + (l.equalsIgnoreCase(now) ? "  ✓" : ""));
         sheet(App.t(R.string.player_sub_dub, now), shown.toArray(new String[0]), (d, i) -> switchSubDub(labels.get(i), m.get(labels.get(i))));
     }
 
     void switchSubDub(String label, String key) {
         WebActivity page = WebActivity.active;
-        if (page == null) return;
-        page.rememberAudio(label);
-        carryMs = player.getCurrentPosition();   // the same episode in the other language: carry on from here
-        carryAt = SystemClock.elapsedRealtime();
-        if (!key.isEmpty()) {
-            for (Map.Entry<String, String[]> e : page.audios.entrySet()) e.getValue()[1] = e.getKey().equals(key) ? "1" : "";   // the pick is now the one playing
-            page.switchServer(key);
+        if (page != null) {
+            page.rememberAudio(label);
+            if (player != null) {
+                carryMs = player.getCurrentPosition();
+                carryAt = SystemClock.elapsedRealtime();
+            }
+            if (!key.isEmpty()) {
+                for (Map.Entry<String, String[]> e : page.audios.entrySet()) e.getValue()[1] = e.getKey().equals(key) ? "1" : "";
+                page.switchServer(key);
+            } else {
+                int[] pe = pageEpisode();
+                page.pendingEpisode = new int[]{Math.max(1, pe[0]), pe[1]};
+            }
+            say(label);
+            keepWeb = true;
+            finish();
+            return;
         }
-        else {
-            int[] pe = pageEpisode();
-            page.pendingEpisode = new int[]{Math.max(1, pe[0]), pe[1]};
+        String sUrl = String.valueOf(getIntent().getStringExtra("siteUrl"));
+        if (sUrl != null && sUrl.startsWith("http")) {
+            App.prefs.edit().putString("siteAudio:" + WebActivity.siteOf(String.valueOf(Uri.parse(sUrl).getHost())), label).apply();
         }
         say(label);
-        keepWeb = true;
-        finish();
+        if (!key.isEmpty()) {
+            triggerPageOption(key, "a", label);
+        } else {
+            List<Sites.Site> sites = siteServerOptions();
+            for (int i = 0; i < sites.size(); i++) {
+                if (Sites.same(sites.get(i).url, sUrl)) { switchToSiteServer(sites.get(i), i + 1); return; }
+            }
+        }
     }
 
     // ---- OpenSubtitles ----
@@ -2854,7 +2924,13 @@ public class PlayerActivity extends Activity {
             }
             player.play();
 
+            StreamPreloader.setPageMenusListener(() -> {
+                if (isFinishing()) return;
+                refreshChips();
+                renderPortraitServers();
+            });
             episodeLine();
+            renderPortraitServers();
             renderPortraitSiteServers();
             showControls();
             App.main.removeCallbacks(tick);
@@ -2871,7 +2947,13 @@ public class PlayerActivity extends Activity {
             refreshChips();
         } else {
             activeMeter = meter;
+            StreamPreloader.setPageMenusListener(() -> {
+                if (isFinishing()) return;
+                refreshChips();
+                renderPortraitServers();
+            });
             startPlayer(res.url);
+            renderPortraitServers();
             renderPortraitSiteServers();
         }
     }
@@ -3587,12 +3669,12 @@ public class PlayerActivity extends Activity {
         pCastHolder.addView(HannuTmdb.buildCastStrip(this, tmdbDetails.cast, true));
     }
 
-    /** Active site's quick sub-servers (e.g. Edge, Prism, Comet, Flux...). */
+    /** Active site's quick sub-servers (e.g. Edge, Prism, Comet, Flux...) from WebActivity OR StreamPreloader! */
     void renderPortraitServers() {
         if (pServersHolder == null) return;
         pServersHolder.removeAllViews();
-        WebActivity page = WebActivity.active;
-        if (page == null || page.servers == null || page.servers.isEmpty()) return;
+        Map<String, String[]> srvMap = activePageServers();
+        if (srvMap == null || srvMap.isEmpty()) return;
 
         TextView hint = new TextView(this);
         hint.setText("Quick Source Streams:");
@@ -3615,7 +3697,7 @@ public class PlayerActivity extends Activity {
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
 
-        for (Map.Entry<String, String[]> e : page.servers.entrySet()) {
+        for (Map.Entry<String, String[]> e : srvMap.entrySet()) {
             String key = e.getKey();
             String label = e.getValue()[0];
             boolean active = !e.getValue()[1].isEmpty();
@@ -3626,15 +3708,7 @@ public class PlayerActivity extends Activity {
             pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             pill.setPadding(dp(16), dp(8), dp(16), dp(8));
             pill.setBackground(Home.rounded(active ? Color.WHITE : 0xFF282431, dp(20)));
-            pill.setOnClickListener(v -> {
-                if (player != null) {
-                    carryMs = player.getCurrentPosition();
-                    carryAt = SystemClock.elapsedRealtime();
-                }
-                page.switchServer(key);
-                keepWeb = true;
-                finish();
-            });
+            pill.setOnClickListener(v -> triggerPageOption(key, "s", label));
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
             plp.rightMargin = dp(8);
             row.addView(pill, plp);
@@ -3707,7 +3781,7 @@ public class PlayerActivity extends Activity {
             for (int r = 0; r < 2 && (i + r) < sites.size(); r++) {
                 int num = i + r + 1;
                 Sites.Site s = sites.get(i + r);
-                boolean active = s.url.equals(activeUrl);
+                boolean active = !activeUrl.isEmpty() && Sites.same(s.url, activeUrl);
 
                 LinearLayout card = new LinearLayout(this);
                 card.setOrientation(LinearLayout.VERTICAL);
@@ -3772,7 +3846,7 @@ public class PlayerActivity extends Activity {
         String activeUrl = String.valueOf(getIntent().getStringExtra("siteUrl"));
         int idx = 0;
         for (int i = 0; i < sites.size(); i++) {
-            if (sites.get(i).url.equals(activeUrl)) { idx = (i + 1) % sites.size(); break; }
+            if (Sites.same(sites.get(i).url, activeUrl)) { idx = (i + 1) % sites.size(); break; }
         }
         switchToSiteServer(sites.get(idx), idx + 1);
     }
@@ -3950,7 +4024,7 @@ public class PlayerActivity extends Activity {
                 if (!sites.isEmpty()) {
                     String curUrl = String.valueOf(getIntent().getStringExtra("siteUrl"));
                     int idx = 0;
-                    for (int i = 0; i < sites.size(); i++) if (sites.get(i).url.equals(curUrl)) { idx = i; break; }
+                    for (int i = 0; i < sites.size(); i++) if (Sites.same(sites.get(i).url, curUrl)) { idx = i; break; }
                     getIntent().putExtra("season", s).putExtra("episode", n);
                     switchToSiteServer(sites.get(idx), idx + 1);
                 }
@@ -4180,6 +4254,7 @@ public class PlayerActivity extends Activity {
         if (current == this) current = null;
         scrobble("stop");
         if (getIntent().hasExtra("mime")) Iptv.saveHealth();
+        StreamPreloader.setPageMenusListener(null);
         StreamPreloader.setStatusListener(null);
         StreamPreloader.attachReadyCallback(null);
         StreamPreloader.detachHost(preloaderHost);

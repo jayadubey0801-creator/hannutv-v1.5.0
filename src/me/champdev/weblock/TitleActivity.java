@@ -38,8 +38,8 @@ public class TitleActivity extends Home {
         super.onCreate(state);
         // Fetch Cinemeta details + TMDB Cast/Metadata in parallel!
         App.io.execute(() -> {
-            if (options().isEmpty()) {
-                try { Sources.migrate(); } catch (Throwable ignored) { }
+            if (options().isEmpty() || Sources.added(Sources.DEEPLINKS).isEmpty()) {
+                try { Sources.migrate(); Sources.ensureDefaults(); } catch (Throwable ignored) { }
             }
             if (t.id != null && t.id.startsWith("tt")) Catalog.fill(t);
             runOnUiThread(() -> {
@@ -199,7 +199,7 @@ public class TitleActivity extends Home {
         int chosenNum = 1;
         if (site != null) {
             for (int i = 0; i < sites.size(); i++) {
-                if (sites.get(i).url.equals(site.url)) { chosenNum = i + 1; break; }
+                if (Sites.same(sites.get(i).url, site.url)) { chosenNum = i + 1; break; }
             }
         }
 
@@ -400,7 +400,7 @@ public class TitleActivity extends Home {
      * The sites for this kind of title: your favorites first (all of them, anime too: you added them), then the sources' sites.
      * Anime gets only dedicated anime sites from the sources, and the TV ones only if there are none.
      */
-    /** Single unified source of truth for Server 1..30 across TitleActivity (outside), PlayerActivity (inside), and StreamPreloader! */
+    /** Single unified source of truth for Server 1..30 directly from Sites.java + Sources.java across TitleActivity, PlayerActivity & StreamPreloader! */
     static List<Sites.Site> serverOptions(boolean isSeries, boolean isAnime) {
         List<Sites.Site> row = Sites.load().get(isAnime ? Cats.ANIME : isSeries ? Cats.TV : Cats.MOVIES);
         if (isAnime && row != null) {
@@ -417,7 +417,7 @@ public class TitleActivity extends Home {
         List<Sites.Site> out = new ArrayList<>();
         out.addAll(Sites.favorites());
         if (row != null) for (Sites.Site s : row) if (!Sites.has(out, s.url) && out.size() < 30) out.add(s);
-        return swapFirstTwo(out);
+        return out;
     }
 
     List<Sites.Site> options() {
@@ -441,7 +441,7 @@ public class TitleActivity extends Home {
     String pickedUrl;
 
     @Override boolean picked(Sites.Site s) {
-        return s.url.equals(pickedUrl);
+        return pickedUrl != null && Sites.same(s.url, pickedUrl);
     }
 
     android.content.Intent titleIntent(Sites.Site s) {

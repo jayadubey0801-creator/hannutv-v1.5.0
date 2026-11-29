@@ -141,8 +141,14 @@ public class Home extends Activity {
         setContentView(withNav(sv));
         Warp.listeners.add(warpChanged);
 
-        // Once per install: an update from a version with built-in sources gets them added (Sources.migrate), then a notice
-        if (!App.prefs.contains("sourcesVersion")) Warp.whenSettled(() -> App.io.execute(() -> { if (Sources.migrate()) runOnUiThread(this::build); }));
+        // Once per install: migrate legacy sources OR auto-load default sites & deeplinks from Sources.INDEX
+        if (!App.prefs.contains("sourcesVersion") || Sources.added(Sources.SITES).isEmpty() || Sources.added(Sources.DEEPLINKS).isEmpty()) {
+            Warp.whenSettled(() -> App.io.execute(() -> {
+                boolean ch = Sources.migrate();
+                ch |= Sources.ensureDefaults();
+                if (ch) runOnUiThread(this::build);
+            }));
+        }
         // The sources (sites, channels, title links) refresh whenever the app starts and they are older than 12 hours
         if (Sources.stale() || Iptv.stale()) Warp.whenSettled(() -> App.io.execute(() -> {
             boolean sources = Sources.stale() && Sources.refresh(null);
@@ -955,14 +961,9 @@ public class Home extends Activity {
             .putExtra("poster", t.poster).putExtra("anime", t.anime).putExtra("tmdb", t.tmdb));
     }
 
-    /** Swaps Server 1 and Server 2 globally (so former Server 2 becomes Server 1 and former Server 1 becomes Server 2). */
+    /** Keeps exact server order directly from Sites.java + Sources.java! */
     static List<Sites.Site> swapFirstTwo(List<Sites.Site> list) {
-        if (list == null || list.size() < 2) return list;
-        List<Sites.Site> out = new ArrayList<>(list);
-        Sites.Site first = out.get(0);
-        out.set(0, out.get(1));
-        out.set(1, first);
-        return out;
+        return list == null ? new ArrayList<>() : new ArrayList<>(list);
     }
 
     /** One row of site cards. Picks come first; a long category shows its first batch and an "All" card for the rest. */
