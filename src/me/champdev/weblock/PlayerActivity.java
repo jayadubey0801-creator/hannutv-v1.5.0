@@ -113,6 +113,11 @@ public class PlayerActivity extends Activity {
     boolean pDescExpanded, serverFailedMode, waitingPreloadMode;
     int pSelectedSeason = 1;
     String activeGhostServerKey = Sites.GHOST_SERVERS[0].key;
+    int pendingCastAudioIndex = -1;
+    String pendingCastAudioLang = "", pendingCastAudioLabel = "", pendingCastAudioId = "";
+    boolean pendingCastAudioDone = false;
+    int exoRetryCount = 0;
+    final java.util.Set<String> exoFailedInnerKeys = new java.util.HashSet<>();
     // Zero-allocation reusable buffers for 0.1s (100ms) real-time 8-zone RGB extraction
     android.graphics.Bitmap rgbSampleBmp;
     final int[] rgbPxBuf = new int[36 * 20];
@@ -191,13 +196,19 @@ public class PlayerActivity extends Activity {
         activeMeter = meter;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        boolean usePreload = getIntent().getBooleanExtra("usePreload", false);
-        serverFailedMode = getIntent().getBooleanExtra("serverFailed", false);
+        boolean directCast = getIntent().getBooleanExtra("directCast", false);
         String url = getIntent().getStringExtra("url");
-        if ((url == null || url.isEmpty()) && !serverFailedMode && !usePreload) { finish(); return; }
-        base = url != null ? Sniffer.path(url) : "";
+        boolean hasDirectUrl = url != null && !url.isEmpty() && !url.equals("null");
+        boolean usePreload = !directCast && !hasDirectUrl && getIntent().getBooleanExtra("usePreload", false);
+        serverFailedMode = !directCast && !hasDirectUrl && getIntent().getBooleanExtra("serverFailed", false);
+        if (!hasDirectUrl && !serverFailedMode && !usePreload) { finish(); return; }
+        base = hasDirectUrl ? Sniffer.path(url) : "";
         String initGs = getIntent().getStringExtra("ghostServer");
         if (initGs != null) activeGhostServerKey = initGs;
+        readCastAudioFromIntent(getIntent());
+        int castWarp = getIntent().getIntExtra("castViaWarp", -1);
+        if (directCast && castWarp == 0) Warp.direct = true;
+        else if (directCast && castWarp == 1 && Warp.state == Warp.State.ON) Warp.direct = false;
         Subs.delayMs = 0;
         if (getIntent().hasExtra("mime")) sibs = Iptv.siblings(channel());
         buildUi();
@@ -214,6 +225,7 @@ public class PlayerActivity extends Activity {
             showChangeServerOverlay();
             if (!App.tv) loadPortraitMeta();
         } else {
+            hidePreloadWaitOverlay();
             startPlayer(url);
         }
     }
@@ -222,24 +234,107 @@ public class PlayerActivity extends Activity {
         super.onNewIntent(intent);
         if (intent == null) return;
         setIntent(intent);
+        exoRetryCount = 0;
+        exoFailedInnerKeys.clear();
         if (title != null) {
             String t = Home.cleanDisplayTitle(intent.getStringExtra("title"));
             if (!t.isEmpty()) title.setText(t);
         }
-        if (intent.getBooleanExtra("usePreload", false)) {
+        String gs = intent.getStringExtra("ghostServer");
+        if (gs != null) activeGhostServerKey = gs;
+        readCastAudioFromIntent(intent);
+        boolean directCast = intent.getBooleanExtra("directCast", false);
+        String u = intent.getStringExtra("url");
+        boolean hasDirectUrl = u != null && !u.isEmpty() && !u.equals("null");
+        int castWarp = intent.getIntExtra("castViaWarp", -1);
+        if (directCast && castWarp == 0) Warp.direct = true;
+        else if (directCast && castWarp == 1 && Warp.state == Warp.State.ON) Warp.direct = false;
+
+        if (!directCast && !hasDirectUrl && intent.getBooleanExtra("usePreload", false)) {
             episodeLine();
             if (!App.tv) loadPortraitMeta();
             attachToStreamPreloader();
-        } else if (intent.getBooleanExtra("serverFailed", false)) {
+        } else if (!directCast && !hasDirectUrl && intent.getBooleanExtra("serverFailed", false)) {
             showChangeServerOverlay();
-        } else {
-            String u = intent.getStringExtra("url");
-            if (u != null && !u.isEmpty()) {
-                base = Sniffer.path(u);
-                if (player != null) { try { player.release(); } catch (Throwable ignored) { } player = null; }
-                activeMeter = meter;
-                startPlayer(u);
+        } else if (hasDirectUrl) {
+            hidePreloadWaitOverlay();
+            serverFailedMode = false;
+            if (changeServerOverlay != null) changeServerOverlay.setVisibility(View.GONE);
+            base = Sniffer.path(u);
+            if (player != null) { try { player.release(); } catch (Throwable ignored) { } player = null; }
+            activeMeter = meter;
+            subsTried = false;
+            scrobbled = false;
+            stopped = false;
+            onTexture = false;
+            startPlayer(u);
+        }
+    }
+
+    void readCastAudioFromIntent(Intent in) {
+        if (in == null) return;
+        pendingCastAudioIndex = in.getIntExtra("castAudioIndex", -1);
+        pendingCastAudioLang = in.getStringExtra("castAudioLang");
+        if (pendingCastAudioLang == null) pendingCastAudioLang = "";
+        pendingCastAudioLabel = in.getStringExtra("castAudioLabel");
+        if (pendingCastAudioLabel == null) pendingCastAudioLabel = "";
+        pendingCastAudioId = in.getStringExtra("castAudioId");
+        if (pendingCastAudioId == null) pendingCastAudioId = "";
+        pendingCastAudioDone = (pendingCastAudioIndex < 0 && pendingCastAudioLang.isEmpty() && pendingCastAudioLabel.isEmpty() && pendingCastAudioId.isEmpty());
+    }
+
+    /** Locks TV ExoPlayer onto the EXACT audio language/track selected on Mobile (at start OR live mid-playback!). */
+    void applyCastAudioTrack(int idx, String lang, String label, String id) {
+        pendingCastAudioIndex = idx;
+        pendingCastAudioLang = lang == null ? "" : lang.trim();
+        pendingCastAudioLabel = label == null ? "" : label.trim();
+        pendingCastAudioId = id == null ? "" : id.trim();
+        pendingCastAudioDone = false;
+        applyCastAudioIfPending();
+    }
+
+    void applyCastAudioIfPending() {
+        if (pendingCastAudioDone || player == null) return;
+        Tracks tracks = player.getCurrentTracks();
+        List<TrackSelectionOverride> ovs = new ArrayList<>();
+        List<String> lbls = new ArrayList<>();
+        List<String> langs = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        int n = 0;
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+            TrackGroup tg = g.getMediaTrackGroup();
+            for (int t = 0; t < g.length; t++) {
+                if (!g.isTrackSupported(t)) continue;
+                androidx.media3.common.Format f = g.getTrackFormat(t);
+                ovs.add(new TrackSelectionOverride(tg, t));
+                lbls.add(labelOf(f, R.string.player_audio_n, ++n));
+                langs.add(f.language == null ? "" : f.language.trim());
+                ids.add(f.id == null ? "" : f.id.trim());
             }
+        }
+        if (ovs.isEmpty()) return;
+        int match = -1;
+        if (!pendingCastAudioId.isEmpty()) {
+            for (int i = 0; i < ids.size(); i++) if (ids.get(i).equals(pendingCastAudioId)) { match = i; break; }
+        }
+        if (match < 0 && !pendingCastAudioLabel.isEmpty()) {
+            for (int i = 0; i < lbls.size(); i++) if (lbls.get(i).equalsIgnoreCase(pendingCastAudioLabel)) { match = i; break; }
+        }
+        if (match < 0 && pendingCastAudioIndex >= 0 && pendingCastAudioIndex < ovs.size()) {
+            match = pendingCastAudioIndex;
+        }
+        if (match < 0 && !pendingCastAudioLang.isEmpty()) {
+            for (int i = 0; i < langs.size(); i++) if (langs.get(i).equalsIgnoreCase(pendingCastAudioLang)) { match = i; break; }
+        }
+        pendingCastAudioDone = true;
+        if (match >= 0) {
+            player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .addOverride(ovs.get(match)).build());
+            say("Audio: " + lbls.get(match), 2000);
+            refreshChips();
         }
     }
 
@@ -1054,11 +1149,16 @@ public class PlayerActivity extends Activity {
 
     /** "German", "English 5.1", "English · Commentary": the language first; a stream's own name only when it says more ("stream_4" doesn't). */
     static String labelOf(androidx.media3.common.Format f, int numbered, int n) {
-        String lang = f.language != null && !f.language.equalsIgnoreCase("und") && !f.language.isEmpty() ? new Locale(f.language).getDisplayLanguage() : null;
-        String label = f.label == null || f.label.trim().isEmpty() || f.label.trim().matches("(?i)(und|unknown|none|default|(stream|audio|track|subtitles?|text)[ _-]?\\d*)") ? null : f.label.trim();
+        String lang = f.language != null && !f.language.equalsIgnoreCase("und") && !f.language.equalsIgnoreCase("unk") && !f.language.isEmpty() ? new Locale(f.language).getDisplayLanguage() : null;
+        String rawLbl = f.label == null ? "" : f.label.trim();
+        if (rawLbl.matches("(?i)(und|unknown|none|default)(\\s*\\([^)]*\\))?") || rawLbl.matches("(?i)(stream|audio|track|subtitles?|text)[ _-]?\\d*")) rawLbl = "";
+        String label = rawLbl.isEmpty() ? null : rawLbl;
         String name = lang == null ? (label != null ? label : App.t(numbered, n))
             : label == null || label.toLowerCase(Locale.ROOT).contains(lang.toLowerCase(Locale.ROOT)) ? (label != null ? label : lang) : lang + " \u00B7 " + label;
-        return f.channelCount > 2 ? name + " " + (f.channelCount == 6 ? "5.1" : f.channelCount == 8 ? "7.1" : f.channelCount + "ch") : name;
+        if (f.channelCount > 2 && !name.matches("(?i).*(\\b5\\.1\\b|\\b7\\.1\\b|\\b2\\.0\\b|\\d+ch).*")) {
+            name = name + " " + (f.channelCount == 6 ? "5.1" : f.channelCount == 8 ? "7.1" : f.channelCount + "ch");
+        }
+        return name;
     }
 
     /** "1080p" for 1080, "4K" for 2160 and up, "" when unknown. */
@@ -1375,6 +1475,7 @@ public class PlayerActivity extends Activity {
                 spinner.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
                 if (s == Player.STATE_READY && getIntent().hasExtra("mime")) Iptv.played(channel());
                 if (s == Player.STATE_READY && !scrobbled && player.getPlayWhenReady()) { scrobbled = true; scrobble("start"); }
+                if (s == Player.STATE_READY) { applyCastAudioIfPending(); }
                 if (s == Player.STATE_READY && !subsTried) { subsTried = true; autoSubs(); loadSkips(); }
                 if (s == Player.STATE_ENDED) {
                     resume.remove(base);
@@ -1410,7 +1511,7 @@ public class PlayerActivity extends Activity {
                 refreshChips();
             }
 
-            @Override public void onTracksChanged(Tracks t) { refreshChips(); }
+            @Override public void onTracksChanged(Tracks t) { applyCastAudioIfPending(); refreshChips(); }
 
             @Override public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters p) { refreshChips(); }
 
@@ -1428,16 +1529,7 @@ public class PlayerActivity extends Activity {
                         Log.w(TAG, "FAILED " + c + " " + ((androidx.media3.datasource.HttpDataSource.HttpDataSourceException) c).dataSpec.uri);
                     } else if (c instanceof androidx.media3.common.ParserException) Log.w(TAG, "FAILED parse " + c.getMessage() + " stream " + getIntent().getStringExtra("url"));
                 }
-                // a channel that fails once stays listed (a stream can be down for a while, or fail on this device only); only the background check hides one
-                if (!App.tv && !getIntent().hasExtra("mime")) {
-                    if (spinner != null) spinner.setVisibility(View.GONE);
-                    showChangeServerOverlay();
-                    return;
-                }
-                Toast.makeText(PlayerActivity.this, App.t(getIntent().hasExtra("mime") ? R.string.player_channel_offline : R.string.player_cant_play, e.getErrorCodeName()),
-                    Toast.LENGTH_LONG).show();
-                setResult(RESULT_CANCELED);
-                finish();
+                handleExoPlayerError(e);
             }
         });
         setDebug(App.prefs.getBoolean("playerDebug", false));   // the overlay stays on or off across videos
@@ -2898,6 +2990,69 @@ public class PlayerActivity extends Activity {
         renderPortraitSiteServers();
     }
 
+    /** Smart Auto-Recovery for ExoPlayer playback errors (fixes VidQueen 1s crash & TV WARP/Origin mismatches!):
+     *  Step 1: Strip Origin header & flip WARP/Direct once, then resume at same timestamp.
+     *  Step 2: If an untried inner sub-server exists (e.g. VidQueen Jet/Bloodstone, VidStuck Orion), auto-switch to it!
+     *  Step 3: Only show "Change your server" if all retries fail. */
+    void handleExoPlayerError(PlaybackException e) {
+        if (isFinishing()) return;
+        if (getIntent().hasExtra("mime")) {
+            Toast.makeText(this, App.t(R.string.player_channel_offline, e.getErrorCodeName()), Toast.LENGTH_LONG).show();
+            setResult(RESULT_CANCELED);
+            finish();
+            return;
+        }
+        String curUrl = getIntent().getStringExtra("url");
+        if (exoRetryCount == 0 && curUrl != null && !curUrl.isEmpty()) {
+            exoRetryCount = 1;
+            long pos = player != null ? Math.max(0L, player.getCurrentPosition()) : 0L;
+            if (pos > 0) { carryMs = pos; carryAt = SystemClock.elapsedRealtime(); }
+            // Strip Origin header (many embed CDNs reject Origin on HLS segments!) and toggle WARP/Direct if WARP is ON
+            try {
+                String hs = getIntent().getStringExtra("headers");
+                if (hs != null && hs.trim().startsWith("{")) {
+                    JSONObject ho = new JSONObject(hs);
+                    ho.remove("Origin");
+                    ho.remove("origin");
+                    getIntent().putExtra("headers", ho.toString());
+                }
+            } catch (Throwable ignored) { }
+            if (Warp.state == Warp.State.ON) {
+                Warp.direct = !Warp.direct;
+            }
+            Log.i(TAG, "Auto-recovering stream (retry #1, direct=" + Warp.direct + "): " + curUrl);
+            say("Reconnecting stream...", 1800);
+            if (player != null) { try { player.release(); } catch (Throwable ignored) { } player = null; }
+            activeMeter = meter;
+            startPlayer(curUrl);
+            return;
+        }
+        if (!getIntent().getBooleanExtra("directCast", false) && StreamPreloader.hasLivePage()) {
+            Map<String, String[]> inner = activePageServers();
+            for (Map.Entry<String, String[]> en : inner.entrySet()) {
+                String k = en.getKey();
+                String[] v = en.getValue();
+                if (v == null || v[0] == null || v[0].isEmpty()) continue;
+                if (!v[1].isEmpty()) { exoFailedInnerKeys.add(k); continue; }
+                if (exoFailedInnerKeys.add(k)) {
+                    exoRetryCount = 0;
+                    Log.i(TAG, "Auto-failing over to inner server: " + v[0]);
+                    say("Switching to " + v[0] + "...", 1800);
+                    triggerPageOption(k, "s", v[0]);
+                    return;
+                }
+            }
+        }
+        if (!App.tv) {
+            if (spinner != null) spinner.setVisibility(View.GONE);
+            showChangeServerOverlay();
+            return;
+        }
+        Toast.makeText(this, App.t(R.string.player_cant_play, e.getErrorCodeName()), Toast.LENGTH_LONG).show();
+        setResult(RESULT_CANCELED);
+        finish();
+    }
+
     /** Connects to StreamPreloader (which already started pre-buffering during the 15s Ad!). */
     void attachToStreamPreloader() {
         StreamPreloader.attachHost(preloaderHost);
@@ -2922,6 +3077,16 @@ public class PlayerActivity extends Activity {
         }
         if (StreamPreloader.isFailedAll()) {
             showChangeServerOverlay();
+            return;
+        }
+        if (!StreamPreloader.isRunning() && !StreamPreloader.hasReady()) {
+            String curUrl = getIntent().getStringExtra("url");
+            if (curUrl != null && !curUrl.isEmpty() && !curUrl.equals("null")) {
+                hidePreloadWaitOverlay();
+                startPlayer(curUrl);
+                return;
+            }
+            switchToGhostServer(activeGhostServerKey, Sites.ghostServerName(activeGhostServerKey));
             return;
         }
         showPreloadWaitOverlay(StreamPreloader.statusText().isEmpty() ? "Loading fastest server..." : StreamPreloader.statusText());
@@ -2949,7 +3114,9 @@ public class PlayerActivity extends Activity {
         if (changeServerOverlay != null) changeServerOverlay.setVisibility(View.GONE);
 
         // Update this Activity's Intent with the active server's stream metadata (so Download, Cast, Resume work!)
+        exoRetryCount = 0;
         Intent in = getIntent();
+        in.removeExtra("usePreload");
         in.putExtra("url", res.url);
         in.putExtra("dash", res.dash);
         in.putExtra("streamMime", res.streamMime);
@@ -3038,7 +3205,15 @@ public class PlayerActivity extends Activity {
             });
             startPlayer(res.url);
             renderPortraitServers();
+            renderPortraitInnerPanel();
             renderPortraitSiteServers();
+        }
+        // If user is currently casting to a TV and switched server/dub on phone, push the exact new stream to TV automatically!
+        if (!App.tv && CloudCast.activeTvId != null && casting != null) {
+            final CloudCast.SavedTv syncTv = new CloudCast.SavedTv(CloudCast.activeTvId, casting, "");
+            App.main.postDelayed(() -> {
+                if (!isFinishing() && CloudCast.activeTvId != null) castToCloud(syncTv);
+            }, 600L);
         }
     }
 
@@ -3049,6 +3224,7 @@ public class PlayerActivity extends Activity {
                 spinner.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
                 if (s == Player.STATE_READY && getIntent().hasExtra("mime")) Iptv.played(channel());
                 if (s == Player.STATE_READY && !scrobbled && p.getPlayWhenReady()) { scrobbled = true; scrobble("start"); }
+                if (s == Player.STATE_READY) { applyCastAudioIfPending(); }
                 if (s == Player.STATE_READY && !subsTried) { subsTried = true; autoSubs(); loadSkips(); }
                 if (s == Player.STATE_ENDED) {
                     resume.remove(base);
@@ -3075,18 +3251,12 @@ public class PlayerActivity extends Activity {
                 }
                 fit(); updatePip(); refreshChips();
             }
-            @Override public void onTracksChanged(Tracks t) { refreshChips(); }
+            @Override public void onTracksChanged(Tracks t) { applyCastAudioIfPending(); refreshChips(); }
             @Override public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters pp) { refreshChips(); }
             @Override public void onCues(CueGroup group) { showCues(group); }
             @Override public void onPlayerError(PlaybackException e) {
                 Log.w(TAG, "hot playback error", e);
-                if (!App.tv && !getIntent().hasExtra("mime")) {
-                    if (spinner != null) spinner.setVisibility(View.GONE);
-                    showChangeServerOverlay();
-                    return;
-                }
-                Toast.makeText(PlayerActivity.this, App.t(R.string.player_cant_play, e.getErrorCodeName()), Toast.LENGTH_LONG).show();
-                finish();
+                handleExoPlayerError(e);
             }
         });
     }
@@ -3481,6 +3651,8 @@ public class PlayerActivity extends Activity {
                     boolean selected = g.isTrackSelected(t);
                     final TrackSelectionOverride ov = new TrackSelectionOverride(tg, t);
                     final String langCode = f.language == null ? "" : f.language;
+                    final int trackIdx2 = streamTracks;
+                    final String trackId2 = f.id == null ? "" : f.id;
                     labels.add(lbl + (selected ? "  ✓" : ""));
                     actions.add(() -> {
                         if (player == null) return;
@@ -3490,6 +3662,9 @@ public class PlayerActivity extends Activity {
                             .addOverride(ov).build());
                         if (!langCode.isEmpty() && !langCode.equals("und")) {
                             App.prefs.edit().putString("audioLang", langCode).apply();
+                        }
+                        if (!App.tv && CloudCast.activeTvId != null) {
+                            CloudCast.sendAudioTrack(CloudCast.activeTvId, trackIdx2, langCode, lbl, trackId2);
                         }
                         say(lbl);
                         refreshChips();
@@ -3919,7 +4094,7 @@ public class PlayerActivity extends Activity {
         List<String> exoAudioLabels = new ArrayList<>();
         List<Boolean> exoAudioSelected = new ArrayList<>();
         List<Runnable> exoAudioActions = new ArrayList<>();
-        if (player != null) {
+        if (player != null && !waitingPreloadMode && !serverFailedMode) {
             Tracks tracks = player.getCurrentTracks();
             int n = 0;
             for (Tracks.Group g : tracks.getGroups()) {
@@ -3928,10 +4103,12 @@ public class PlayerActivity extends Activity {
                 for (int t = 0; t < g.length; t++) {
                     if (!g.isTrackSupported(t)) continue;
                     androidx.media3.common.Format f = g.getTrackFormat(t);
+                    final int trackIdx = n;
                     final String lbl = labelOf(f, R.string.player_audio_n, ++n);
                     final boolean sel = g.isTrackSelected(t);
                     final TrackSelectionOverride ov = new TrackSelectionOverride(tg, t);
                     final String langCode = f.language == null ? "" : f.language;
+                    final String trackId = f.id == null ? "" : f.id;
                     exoAudioLabels.add(lbl);
                     exoAudioSelected.add(sel);
                     exoAudioActions.add(() -> {
@@ -3942,6 +4119,9 @@ public class PlayerActivity extends Activity {
                             .addOverride(ov).build());
                         if (!langCode.isEmpty() && !langCode.equalsIgnoreCase("und")) {
                             App.prefs.edit().putString("audioLang", langCode).apply();
+                        }
+                        if (!App.tv && CloudCast.activeTvId != null) {
+                            CloudCast.sendAudioTrack(CloudCast.activeTvId, trackIdx, langCode, lbl, trackId);
                         }
                         say(lbl);
                         refreshChips();
@@ -4187,6 +4367,8 @@ public class PlayerActivity extends Activity {
             try { WebActivity.active.playerLaunched = true; WebActivity.active.finish(); } catch (Throwable ignored) { }
         }
 
+        exoRetryCount = 0;
+        exoFailedInnerKeys.clear();
         activeGhostServerKey = key;
         getIntent().putExtra("site", "GhostFlix");
         getIntent().putExtra("siteUrl", Sites.GHOSTFLIX_URL);
@@ -4495,6 +4677,13 @@ public class PlayerActivity extends Activity {
     /** t = {label, "cast"|"dlna"|"app", name, host:port}: local Wi-Fi cast + auto-save for Cloud TV. */
     void castTo(String[] t) {
         String name = t[2];
+        if ("app".equals(t[1])) {
+            CloudCast.SavedTv savedMatch = CloudCast.findSavedByName(name);
+            if (savedMatch != null) {
+                castToCloud(savedMatch);
+                return;
+            }
+        }
         say(App.t(R.string.cast_sending, name));
         final org.json.JSONObject m;
         try {

@@ -329,6 +329,16 @@ final class CloudCast {
                     pushTvStatus(id);
                 }
                 break;
+            case "setAudio":
+                if (PlayerActivity.current != null) {
+                    PlayerActivity.current.applyCastAudioTrack(
+                        cmd.optInt("audioIndex", -1),
+                        cmd.optString("audioLang", ""),
+                        cmd.optString("audioLabel", ""),
+                        cmd.optString("audioId", "")
+                    );
+                }
+                break;
             case "stop":
                 if (PlayerActivity.current != null) {
                     PlayerActivity.current.finish();
@@ -347,18 +357,32 @@ final class CloudCast {
 
     private static void launchOnTv(Context ctx, String id, JSONObject cmd) {
         String url = cmd.optString("url", "");
-        if (url.isEmpty()) return;
+        String m3u8Text = cmd.optString("m3u8Text", "");
+        if ((url.isEmpty() || url.startsWith("file://")) && !m3u8Text.isEmpty()) {
+            try {
+                java.io.File f = new java.io.File(ctx.getApplicationContext().getCacheDir(), "cast_stream_" + System.currentTimeMillis() + ".m3u8");
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                    fos.write(m3u8Text.getBytes(StandardCharsets.UTF_8));
+                }
+                url = android.net.Uri.fromFile(f).toString();
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to materialize cast m3u8Text: " + t.getMessage());
+            }
+        }
+        if (url.isEmpty() || url.startsWith("file:///data/user/0/") && !new java.io.File(android.net.Uri.parse(url).getPath()).exists()) {
+            Toast.makeText(ctx.getApplicationContext(), "Stream link unavailable on TV — retry from phone", Toast.LENGTH_LONG).show();
+            return;
+        }
 
         try {
-            // Close any existing video player on TV before launching the new cast stream
-            if (PlayerActivity.current != null && !PlayerActivity.current.isFinishing()) {
-                PlayerActivity.current.finish();
-            }
-
             Intent in = new Intent(ctx.getApplicationContext(), PlayerActivity.class);
-            in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            in.putExtra("directCast", true);
+            in.putExtra("usePreload", false);
+            in.putExtra("serverFailed", false);
             in.putExtra("url", url);
             in.putExtra("dash", cmd.optBoolean("dash", false));
+            if (!cmd.optString("streamMime", "").isEmpty()) in.putExtra("streamMime", cmd.optString("streamMime"));
             in.putExtra("headers", cmd.optString("headers", "{}"));
             in.putExtra("title", cmd.optString("title", "HANNUTV"));
 
@@ -375,6 +399,15 @@ final class CloudCast {
             long pos = cmd.optLong("pos", 0L);
             if (pos > 0L) in.putExtra("castAt", pos);
 
+            // Exact audio language / track selected on mobile!
+            if (cmd.has("audioIndex")) in.putExtra("castAudioIndex", cmd.optInt("audioIndex", -1));
+            if (!cmd.optString("audioLang", "").isEmpty()) in.putExtra("castAudioLang", cmd.optString("audioLang"));
+            if (!cmd.optString("audioLabel", "").isEmpty()) in.putExtra("castAudioLabel", cmd.optString("audioLabel"));
+            if (!cmd.optString("audioId", "").isEmpty()) in.putExtra("castAudioId", cmd.optString("audioId"));
+            if (cmd.has("viaWarp")) in.putExtra("castViaWarp", cmd.optBoolean("viaWarp", false) ? 1 : 0);
+
+            if (!cmd.optString("ghostServer", "").isEmpty()) in.putExtra("ghostServer", cmd.optString("ghostServer"));
+            if (!cmd.optString("tmdb", "").isEmpty()) in.putExtra("tmdb", cmd.optString("tmdb"));
             if (!cmd.optString("mime", "").isEmpty()) in.putExtra("mime", cmd.optString("mime"));
             if (!cmd.optString("channel", "").isEmpty()) in.putExtra("channel", cmd.optString("channel"));
             if (!cmd.optString("imdb", "").isEmpty()) in.putExtra("imdb", cmd.optString("imdb"));
@@ -388,7 +421,10 @@ final class CloudCast {
             if (!cmd.optString("image", "").isEmpty()) in.putExtra("image", cmd.optString("image"));
 
             ctx.getApplicationContext().startActivity(in);
-            Toast.makeText(ctx.getApplicationContext(), "Playing from phone: " + cmd.optString("title", "HANNUTV"), Toast.LENGTH_SHORT).show();
+            String audLbl = cmd.optString("audioLabel", "");
+            String toastMsg = "Playing from phone: " + cmd.optString("title", "HANNUTV")
+                + (audLbl.isEmpty() ? "" : (" (" + audLbl + ")"));
+            Toast.makeText(ctx.getApplicationContext(), toastMsg, Toast.LENGTH_SHORT).show();
 
             net.execute(() -> {
                 try {
@@ -569,22 +605,88 @@ final class CloudCast {
         Intent in = a.getIntent();
         String url = in.getStringExtra("url");
         if (url == null || url.isEmpty()) {
-            onResult.accept("Stream URL not ready yet");
+            onResult.accept("Wait 2 seconds for movie to start playing on phone first");
             return;
         }
         long pos = a.player != null ? Math.max(0L, a.player.getCurrentPosition()) : 0L;
         String title = a.title != null ? String.valueOf(a.title.getText()) : in.getStringExtra("title");
         if (title == null || title.trim().isEmpty()) title = "HANNUTV";
 
+        // Enrich headers with live WebView Cookie so TV has identical Cloudflare/embed session auth!
+        String headersStr = in.getStringExtra("headers");
+        try {
+            JSONObject hObj = (headersStr != null && headersStr.trim().startsWith("{")) ? new JSONObject(headersStr) : new JSONObject();
+            if (!hObj.has("Cookie") && !hObj.has("cookie")) {
+                String ck = url.startsWith("http") ? android.webkit.CookieManager.getInstance().getCookie(url) : null;
+                if ((ck == null || ck.isEmpty()) && in.hasExtra("pageUrl")) {
+                    String pu = in.getStringExtra("pageUrl");
+                    if (pu != null && pu.startsWith("http")) ck = android.webkit.CookieManager.getInstance().getCookie(pu);
+                }
+                if (ck != null && !ck.isEmpty()) hObj.put("Cookie", ck);
+            }
+            headersStr = hObj.toString();
+        } catch (Throwable ignored) {
+            if (headersStr == null) headersStr = "{}";
+        }
+
+        // If mobile is playing a local materialized Blob .m3u8 file, send its exact playlist text so TV plays the EXACT SAME stream!
+        String m3u8Text = "";
+        if (url.startsWith("file://")) {
+            try {
+                java.io.File f = new java.io.File(android.net.Uri.parse(url).getPath());
+                if (f.exists() && f.length() > 10 && f.length() < 450000) {
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        for (int n; (n = fis.read(buf)) > 0; ) bos.write(buf, 0, n);
+                        m3u8Text = bos.toString("UTF-8");
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+
+        // Capture the EXACT audio track & language currently playing on mobile!
+        int selAudioIdx = -1;
+        String selAudioLang = "", selAudioLabel = "", selAudioId = "";
+        if (a.player != null) {
+            try {
+                int idx = 0;
+                for (androidx.media3.common.Tracks.Group g : a.player.getCurrentTracks().getGroups()) {
+                    if (g.getType() != androidx.media3.common.C.TRACK_TYPE_AUDIO) continue;
+                    for (int t = 0; t < g.length; t++) {
+                        if (!g.isTrackSupported(t)) continue;
+                        if (g.isTrackSelected(t)) {
+                            androidx.media3.common.Format f = g.getTrackFormat(t);
+                            selAudioIdx = idx;
+                            selAudioLang = f.language == null ? "" : f.language;
+                            selAudioLabel = PlayerActivity.labelOf(f, R.string.player_audio_n, idx + 1);
+                            selAudioId = f.id == null ? "" : f.id;
+                            break;
+                        }
+                        idx++;
+                    }
+                    if (selAudioIdx >= 0) break;
+                }
+            } catch (Throwable ignored) { }
+        }
+
         JSONObject cmd = new JSONObject();
         try {
             cmd.put("id", System.currentTimeMillis());
             cmd.put("action", "play");
+            cmd.put("directCast", true);
             cmd.put("url", url);
+            if (!m3u8Text.isEmpty()) cmd.put("m3u8Text", m3u8Text);
             cmd.put("dash", in.getBooleanExtra("dash", false));
-            cmd.put("headers", in.getStringExtra("headers") != null ? in.getStringExtra("headers") : "{}");
+            if (in.hasExtra("streamMime") && in.getStringExtra("streamMime") != null) cmd.put("streamMime", in.getStringExtra("streamMime"));
+            cmd.put("headers", headersStr);
             cmd.put("title", title);
             cmd.put("pos", pos);
+            cmd.put("viaWarp", !Warp.direct);
+            if (selAudioIdx >= 0) cmd.put("audioIndex", selAudioIdx);
+            if (!selAudioLang.isEmpty()) cmd.put("audioLang", selAudioLang);
+            if (!selAudioLabel.isEmpty()) cmd.put("audioLabel", selAudioLabel);
+            if (!selAudioId.isEmpty()) cmd.put("audioId", selAudioId);
             cmd.put("sentAt", System.currentTimeMillis());
 
             ArrayList<String> subs = in.getStringArrayListExtra("subs");
@@ -592,6 +694,8 @@ final class CloudCast {
             if (subs != null) for (String s : subs) sa.put(s);
             cmd.put("subs", sa);
 
+            if (in.hasExtra("ghostServer")) cmd.put("ghostServer", in.getStringExtra("ghostServer"));
+            if (in.hasExtra("tmdb")) cmd.put("tmdb", in.getStringExtra("tmdb"));
             if (in.hasExtra("mime")) cmd.put("mime", in.getStringExtra("mime"));
             if (in.hasExtra("channel")) cmd.put("channel", in.getStringExtra("channel"));
             if (in.hasExtra("imdb")) cmd.put("imdb", in.getStringExtra("imdb"));
@@ -622,6 +726,24 @@ final class CloudCast {
                     onResult.accept("Could not reach Cloud TV. Check internet connection.");
                 }
             });
+        });
+    }
+
+    /** Live-switches TV audio language to match whatever audio track the user picked on Mobile! */
+    static void sendAudioTrack(String tvId, int audioIndex, String audioLang, String audioLabel, String audioId) {
+        if (tvId == null || tvId.isEmpty()) return;
+        net.execute(() -> {
+            try {
+                JSONObject cmd = new JSONObject()
+                    .put("id", System.currentTimeMillis())
+                    .put("action", "setAudio")
+                    .put("audioIndex", audioIndex)
+                    .put("audioLang", audioLang == null ? "" : audioLang)
+                    .put("audioLabel", audioLabel == null ? "" : audioLabel)
+                    .put("audioId", audioId == null ? "" : audioId)
+                    .put("sentAt", System.currentTimeMillis());
+                httpPut("/tvs/" + tvId + "/cmd.json", cmd);
+            } catch (Throwable ignored) { }
         });
     }
 
