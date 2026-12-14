@@ -54,7 +54,7 @@ function buildDeepGhostflixGuard(proxyOrigin) {
     height: 100% !important;
   }
   /* Hide GhostFlix backup-link modal, ad banners, stickers, promo overlays, footers & Ads toggle */
-  footer, [class*="footer"], [class*="ad-"], [id*="ad-"], [class*="banner"],
+  header, nav, [role="navigation"], footer, [class*="footer"], [class*="navbar"], [class*="ad-"], [id*="ad-"], [class*="banner"],
   [class*="sticker"], [class*="promo"], [class*="popup"],
   a[href*="ghostflix.top"], a[href*="parimatch"], a[href*="savantwaxwing"],
   a[href*="inkvm"], a[href*="rajabets"], a[href*="1xbet"], a[href*="bet365"],
@@ -119,7 +119,7 @@ function buildDeepGhostflixGuard(proxyOrigin) {
   var PRESET_OFF = [
     "ads", "adsEnabled", "ads_enabled", "showAds", "show_ads", "enableAds",
     "ghostflix_ads", "ghostflix-ads", "gf_ads", "adMode", "popups", "popupsEnabled",
-    "player_ads", "useAds", "withAds"
+    "player_ads", "useAds", "withAds", "ghostflix_ads_enabled", "ghostflixAds", "ads_toggle", "enable_ads", "ad_enabled"
   ];
   var PRESET_FREE = ["adFree", "ad_free", "noAds", "disableAds", "hideAds"];
 
@@ -227,7 +227,7 @@ function buildDeepGhostflixGuard(proxyOrigin) {
       return "data:text/javascript,";
     }
     if (u.indexOf("/api/gf-proxy") !== -1) return u;
-    if (u.indexOf("https://ghostflix.st/") === 0 || u.indexOf("http://ghostflix.st/") === 0) {
+    if (u.indexOf("https://ghostflix.cx/") === 0 || u.indexOf("http://ghostflix.cx/") === 0) {
       return ORIGIN + "/api/gf-proxy?u=" + encodeURIComponent(u);
     }
     if (u.indexOf("/_next/") === 0 || u.indexOf("/assets/") === 0 || u.indexOf("/images/") === 0) {
@@ -305,7 +305,7 @@ function buildDeepGhostflixGuard(proxyOrigin) {
     document.addEventListener(evName, function(ev) {
       var a = ev.target && ev.target.closest ? ev.target.closest("a") : null;
       if (a && a.href) {
-        if (isBadUrl(a.href) || a.target === "_blank" || /ghostflix\.(top|st)\/?$/i.test(a.href)) {
+        if (isBadUrl(a.href) || a.target === "_blank" || /ghostflix\.(top|st|cx)\/?$/i.test(a.href)) {
           ev.preventDefault(); ev.stopImmediatePropagation();
           blockedCount++;
           notifyParent("HTV_AI_POPUP_BLOCKED", a.href);
@@ -371,17 +371,18 @@ function buildDeepGhostflixGuard(proxyOrigin) {
       var txt = (el.textContent || "").trim();
       if (/^got it$/i.test(txt)) {
         try { el.click(); } catch (e) {}
-      } else if (/^ads$/i.test(txt) || (txt.length < 10 && /\bads\b/i.test(txt))) {
-        var sw = el.matches("[role='switch']") ? el : el.querySelector("[role='switch'], input[type='checkbox']");
+      } else if (/^ads$/i.test(txt) || (txt.length < 12 && /\bads\b/i.test(txt))) {
+        var parentBox = el.closest("div, button, label") || el;
+        var sw = el.matches("[role='switch'], input[type='checkbox']") ? el : parentBox.querySelector("[role='switch'], input[type='checkbox'], button");
         if (sw) {
-          var isOn = sw.getAttribute("aria-checked") === "true" || sw.checked === true || /bg-(red|green|emerald|rose|pink|white)/i.test(sw.className || "");
+          var cls = String(sw.className || "") + " " + String(parentBox.className || "");
+          var isOn = sw.getAttribute("aria-checked") === "true" || sw.getAttribute("data-state") === "checked" || sw.checked === true || /bg-(red|green|emerald|rose|pink|blue|violet|indigo|amber)/i.test(cls);
           if (isOn && !sw.dataset.htvOffDone) {
             sw.dataset.htvOffDone = "1";
             try { sw.click(); } catch (e) {}
           }
         }
-        var wrap = el.closest("div");
-        if (wrap && (wrap.textContent || "").trim().length < 14) wrap.style.display = "none";
+        if (parentBox && (parentBox.textContent || "").trim().length < 16) parentBox.style.display = "none";
       }
     }
   }
@@ -414,7 +415,7 @@ export default async function handler(req) {
   const url = new URL(req.url);
 
   if (url.searchParams.get("ping") === "1") {
-    return new Response(JSON.stringify({ ok: true, engine: "ghostflix-edge", version: "3.0.0" }), {
+    return new Response(JSON.stringify({ ok: true, engine: "ghostflix-edge", version: "3.1.0" }), {
       status: 200,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
@@ -455,14 +456,14 @@ export default async function handler(req) {
   const server = (url.searchParams.get("server") || "").trim().toLowerCase();
 
   if (!id || !/^\d+$/.test(id)) {
-    return new Response("HANNUTV GhostFlix Edge Engine v3.0 is Live!", {
+    return new Response("HANNUTV GhostFlix Edge Engine v3.1 (ghostflix.cx) is Live!", {
       status: 200,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" }
     });
   }
 
   const proxyOrigin = url.origin;
-  let target = `https://ghostflix.st/play?id=${encodeURIComponent(id)}&type=${type}`;
+  let target = `https://ghostflix.cx/play?id=${encodeURIComponent(id)}&type=${type}`;
   if (type === "tv") target += `&season=${season}&episode=${episode}`;
   if (server) target += `&server=${encodeURIComponent(server)}`;
 
@@ -472,7 +473,7 @@ export default async function handler(req) {
       "User-Agent": req.headers.get("user-agent") || "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1",
       "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
-      "Referer": "https://ghostflix.st/",
+      "Referer": "https://ghostflix.cx/",
       "Cookie": "ads=false; adsEnabled=false; showAds=false; gf_ads=0; adFree=true"
     };
     if (clientIp) reqHdrs["X-Forwarded-For"] = clientIp;

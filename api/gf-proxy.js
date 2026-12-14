@@ -31,7 +31,7 @@ export default async function handler(req) {
     }
     const qs = extras.toString();
     const sep = rawP.includes("?") ? "&" : "?";
-    target = "https://ghostflix.st" + rawP + (qs ? sep + qs : "");
+    target = "https://ghostflix.cx" + rawP + (qs ? sep + qs : "");
   } else {
     return new Response("Missing target", { status: 400 });
   }
@@ -49,8 +49,8 @@ export default async function handler(req) {
       "User-Agent": req.headers.get("user-agent") || "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
       "Accept": req.headers.get("accept") || "*/*",
       "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
-      "Referer": "https://ghostflix.st/",
-      "Origin": "https://ghostflix.st",
+      "Referer": "https://ghostflix.cx/",
+      "Origin": "https://ghostflix.cx",
       "Cookie": "ads=false; adsEnabled=false; showAds=false; gf_ads=0; adFree=true"
     };
     if (clientIp) hdrs["X-Forwarded-For"] = clientIp;
