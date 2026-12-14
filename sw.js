@@ -1,11 +1,11 @@
-const CACHE = 'hannutv-pwa-v3.1.0';
-const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+const CACHE = 'hannutv-pwa-v3.2.0';
+const STATIC_ASSETS = ['./manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const FIREBASE_DB = 'https://hannutv-54545-default-rtdb.firebaseio.com';
 const SEEN_CACHE = 'hannutv-seen-meta';
 
 self.addEventListener('install', e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).catch(() => {}));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(STATIC_ASSETS)).catch(() => {}));
 });
 
 self.addEventListener('activate', e => {
@@ -20,10 +20,17 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const u = new URL(req.url);
+  // NEVER intercept cross-origin requests, APIs, /play, or HTML documents (prevents old v2.8 cache freeze!)
   if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/play') || u.pathname.startsWith('/_next/')) return;
-  const isDoc = req.mode === 'navigate' || u.pathname.endsWith('/') || u.pathname.endsWith('.html');
+  const isDoc = req.mode === 'navigate' || u.pathname === '/' || u.pathname.endsWith('/') || u.pathname.endsWith('.html');
+  if (isDoc) {
+    e.respondWith(
+      fetch(new Request(req, { cache: 'no-store' })).catch(() => caches.match(req))
+    );
+    return;
+  }
   e.respondWith(
-    fetch(isDoc ? new Request(req, { cache: 'no-store' }) : req).then(res => {
+    fetch(req).then(res => {
       if (res && res.ok) {
         const clone = res.clone();
         caches.open(CACHE).then(c => c.put(req, clone)).catch(() => {});
@@ -80,16 +87,12 @@ async function checkFirebaseBroadcastsInBg() {
 }
 
 self.addEventListener('periodicsync', e => {
-  if (e.tag === 'hannutv-broadcast-check') {
-    e.waitUntil(checkFirebaseBroadcastsInBg());
-  }
+  if (e.tag === 'hannutv-broadcast-check') e.waitUntil(checkFirebaseBroadcastsInBg());
 });
 
 self.addEventListener('push', e => {
   let payload = { title: 'HANNUTV', body: 'New release available!', url: './index.html' };
-  try {
-    if (e.data) payload = Object.assign(payload, e.data.json());
-  } catch {
+  try { if (e.data) payload = Object.assign(payload, e.data.json()); } catch {
     try { if (e.data) payload.body = e.data.text(); } catch {}
   }
   e.waitUntil(

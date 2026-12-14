@@ -415,7 +415,7 @@ export default async function handler(req) {
   const url = new URL(req.url);
 
   if (url.searchParams.get("ping") === "1") {
-    return new Response(JSON.stringify({ ok: true, engine: "ghostflix-edge", version: "3.1.0" }), {
+    return new Response(JSON.stringify({ ok: true, engine: "ghostflix-edge", version: "3.2.0" }), {
       status: 200,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
@@ -456,7 +456,7 @@ export default async function handler(req) {
   const server = (url.searchParams.get("server") || "").trim().toLowerCase();
 
   if (!id || !/^\d+$/.test(id)) {
-    return new Response("HANNUTV GhostFlix Edge Engine v3.1 (ghostflix.cx) is Live!", {
+    return new Response("HANNUTV GhostFlix Edge Engine v3.2 (ghostflix.cx) is Live!", {
       status: 200,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" }
     });

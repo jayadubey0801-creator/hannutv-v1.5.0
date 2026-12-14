@@ -7,7 +7,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="HANNUTV" />
 <meta name="mobile-web-app-capable" content="yes" />
-<meta name="theme-color" content="#0A0810" />
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+<meta http-equiv="Pragma" content="no-cache" />
+<meta name="theme-color" content="#0E0C13" />
 <title>HANNUTV — HD Movies, OTT Originals, Series &amp; Live TV</title>
 <link rel="manifest" href="./manifest.json" />
 <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
@@ -1613,6 +1615,48 @@
     border-color: var(--border);
   }
 
+
+  /* v3.2 DUAL-ENGINE SWITCHER (GhostFlix.cx vs Direct HD — 100% Working Without Vercel!) */
+  .engine-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+    background: rgba(10,8,16,0.65);
+    padding: 4px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+  }
+  .eng-tab {
+    flex: 1;
+    height: 32px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    font-weight: 800;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background .15s, color .15s;
+  }
+  .eng-tab.on {
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+    color: #fff;
+    box-shadow: 0 3px 12px rgba(255,59,92,0.35);
+  }
+  .eng-tab.on.green-tab {
+    background: linear-gradient(90deg, #10B981, #059669);
+    box-shadow: 0 3px 12px rgba(16,185,129,0.35);
+  }
+  .player-stage.gf-direct-crop #playerIframe {
+    top: -58px !important;
+    height: calc(100% + 58px) !important;
+  }
+  .player-stage.css-fullscreen.gf-direct-crop #playerIframe {
+    top: -58px !important;
+    height: calc(100dvh + 58px) !important;
+  }
+
 </style>
 </head>
 <body>
@@ -1623,7 +1667,7 @@
     <div class="brand-logo">
       <img src="./icon-192.png" alt="HANNUTV" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block;"/>
     </div>
-    <div class="brand-text">HANNU<span>TV</span></div>
+    <div class="brand-text">HANNU<span>TV</span> <span style="font-size:9px;font-weight:900;background:rgba(52,211,153,0.18);color:var(--green);border:1px solid rgba(52,211,153,0.4);padding:2px 5px;border-radius:5px;vertical-align:middle;margin-left:2px;">v3.2</span></div>
   </div>
   <div class="top-actions">
     <button class="install-pill" id="topInstallBtn" onclick="onSmartInstallClick()">
@@ -1813,10 +1857,10 @@
         </div>
         <div style="flex:1;min-width:0;">
           <div style="font-size:18px;font-weight:900;">HANNU<span style="color:var(--accent);">TV</span></div>
-          <div style="font-size:12px;color:var(--green);font-weight:700;">iOS &amp; Web v3.1 (GhostFlix.cx Direct + Edge Engine)</div>
+          <div style="font-size:12px;color:var(--green);font-weight:700;">iOS &amp; Web v3.2 (GhostFlix.cx + Direct HD Dual Engine)</div>
           <div style="font-size:11px;color:var(--muted);margin-top:2px;" id="setDetectedOs">Detected Device: Web</div>
         </div>
-        <span class="badge green">v3.1</span>
+        <span class="badge green">v3.2</span>
       </div>
       <!-- Dual Smart Install Buttons: Android APK Website + Install for iPhone (Home Screen) -->
       <div class="dual-install-grid">
@@ -1938,7 +1982,7 @@
           <b>Platform &amp; Version</b>
           <small id="setDeviceMeta">iOS &amp; Web App</small>
         </div>
-        <span class="set-val" style="color:var(--muted);">v3.1.0</span>
+        <span class="set-val" style="color:var(--muted);">v3.2.0</span>
       </div>
     </div>
 
@@ -2078,13 +2122,17 @@
 
     <!-- All 14 Embed-Compatible Multi-Audio Servers -->
     <div class="server-box" id="plServerBox">
+      <div class="engine-tabs">
+        <button class="eng-tab on" id="engTabGf" onclick="setPlayerEngineMode(false)">&#9889; GhostFlix.cx (14 Servers)</button>
+        <button class="eng-tab green-tab" id="engTabDirect" onclick="setPlayerEngineMode(true)">&#128737; Direct HD (0-Popup)</button>
+      </div>
       <div class="server-box-head">
-        <span>GhostFlix.cx: <small style="color:var(--green);font-weight:800;" id="plActiveSrv">VidRift</small></span>
+        <span><span id="plEngineLbl">GhostFlix.cx</span>: <small style="color:var(--green);font-weight:800;" id="plActiveSrv">VidRift</small></span>
         <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
-          <button class="gf-mode-chip" id="cropNavBtn" onclick="toggleGfNavCrop()" title="Hide GhostFlix top bar for clean full video fit">
+          <button class="gf-mode-chip" id="cropNavBtn" onclick="toggleGfNavCrop()" title="Toggle GhostFlix top bar to turn Ads OFF once or hide navbar">
             <span id="cropNavTxt">Clean Fit: ON</span>
           </button>
-          <button class="ai-shield-live" id="aiShieldBadge" onclick="onAiShieldBadgeClick()" title="GhostFlix.cx Ads OFF & Mode Switch">
+          <button class="ai-shield-live" id="aiShieldBadge" onclick="onAiShieldBadgeClick()" title="Engine & Popup Guard status">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <span id="aiShieldTxt">GhostFlix.cx</span>
           </button>
@@ -2362,7 +2410,7 @@
 
 <script>
 // ==================== CONSTANTS & LIVE CONFIG ====================
-const APP_VERSION = "3.1.0";
+const APP_VERSION = "3.2.0";
 const FIREBASE_DB = "https://hannutv-54545-default-rtdb.firebaseio.com";
 const TMDB_API = "https://api.themoviedb.org/3";
 const TMDB_IMG = "https://image.tmdb.org/t/p/";
@@ -2434,7 +2482,7 @@ const IOS_ICON_B64 = "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAABSPklEQVR42u
 
 // ==================== GHOSTFLIX.CX DEEP ENGINE (v3.1 — ALL EXACT SERVERS, ZERO VERCEL REQUIRED!) ====================
 const GHOSTFLIX_ORIGIN = "https://ghostflix.cx";
-let useBackupMirrors = false;
+let useBackupMirrors = localStorage.getItem("htv_eng_direct_v32") === "1";
 let gfNavCropOn = localStorage.getItem("htv_gf_crop") !== "0"; // Hides GhostFlix navbar in direct mode for edge-to-edge video!
 
 // Exact 14 GhostFlix.cx servers in user's exact priority order + direct fallback mirrors
@@ -2630,9 +2678,9 @@ function updateVercelUi() {
   if (base) {
     if (window.__gfEdgeReady === false) {
       if (badge) { badge.textContent = "DIRECT MODE"; badge.className = "badge gold"; }
-      if (hint) hint.textContent = "Optional: Deploy v3.1 ZIP to " + base.replace(/^https?:\/\//, "") + " for Edge GhostFlix + Smartlink";
+      if (hint) hint.textContent = "Optional: Deploy v3.2 ZIP to " + base.replace(/^https?:\/\//, "") + " for Edge GhostFlix + Smartlink";
     } else {
-      if (badge) { badge.textContent = "v3.1 EDGE LIVE"; badge.className = "badge green"; }
+      if (badge) { badge.textContent = "v3.2 EDGE LIVE"; badge.className = "badge green"; }
       if (hint) hint.textContent = "GhostFlix Edge + Jio/Airtel Bypass ON via " + base.replace(/^https?:\/\//, "");
     }
   } else {
@@ -2703,15 +2751,30 @@ function toggleGfNavCrop() {
   toast(gfNavCropOn ? "Clean Fit ON — GhostFlix top bar hidden!" : "GhostFlix top bar visible (turn Ads switch OFF once if needed)");
 }
 
-function toggleBackupMirrorMode() {
-  useBackupMirrors = !useBackupMirrors;
+function syncEngineTabsUi() {
+  const tGf = document.getElementById("engTabGf");
+  const tDir = document.getElementById("engTabDirect");
+  const lbl = document.getElementById("plEngineLbl");
   const b = document.getElementById("plBackupModeBtn");
-  if (b) b.textContent = useBackupMirrors ? "Use GhostFlix.cx" : "Backup Mirrors";
+  if (tGf) tGf.classList.toggle("on", !useBackupMirrors);
+  if (tDir) tDir.classList.toggle("on", useBackupMirrors);
+  if (lbl) lbl.textContent = useBackupMirrors ? "Direct HD" : "GhostFlix.cx";
+  if (b) b.textContent = useBackupMirrors ? "Use GhostFlix.cx" : "Direct HD Mode";
+}
+
+function setPlayerEngineMode(directMode) {
+  useBackupMirrors = Boolean(directMode);
+  localStorage.setItem("htv_eng_direct_v32", useBackupMirrors ? "1" : "0");
+  syncEngineTabsUi();
   if (currentPlay && currentPlay.mode === "tmdb") {
     renderServerPills();
     loadSelectedServer();
-    toast(useBackupMirrors ? "Switched to Direct Backup Mirrors" : "Switched back to GhostFlix.cx Servers");
+    toast(useBackupMirrors ? "Direct HD Mode ON — 100% Iframe-Ready!" : "GhostFlix.cx Mode ON — All 14 Servers!");
   }
+}
+
+function toggleBackupMirrorMode() {
+  setPlayerEngineMode(!useBackupMirrors);
 }
 
 function updateAiShieldUi(srvObj) {
@@ -2781,7 +2844,8 @@ window.addEventListener("blur", () => {
 function switchNextServer() {
   if (!currentPlay || currentPlay.mode !== "tmdb") return;
   currentPlay.serverIdx = (currentPlay.serverIdx + 1) % SERVERS.length;
-  localStorage.setItem("htv_pref_srv_v31", String(currentPlay.serverIdx));
+  localStorage.setItem("htv_pref_srv_v32", String(currentPlay.serverIdx));
+  syncEngineTabsUi();
   renderServerPills();
   loadSelectedServer();
   toast("Switched to " + SERVERS[currentPlay.serverIdx].name);
@@ -3649,8 +3713,20 @@ function mountVisibleAdsterraUnit() {
   el.innerHTML = "";
   const ifr = document.createElement("iframe");
   ifr.width = "320"; ifr.height = "50"; ifr.scrolling = "no";
-  ifr.srcdoc = buildBannerIframeHtml("fs_live");
+  ifr.setAttribute("frameborder", "0");
+  ifr.setAttribute("allow", "autoplay");
   el.appendChild(ifr);
+  // CRITICAL FIX: Write directly into same-origin iframe document (NOT srcdoc!) so Adsterra gets REAL HTTPS origin & Referer!
+  try {
+    const doc = ifr.contentDocument || (ifr.contentWindow && ifr.contentWindow.document);
+    if (doc) {
+      doc.open();
+      doc.write(buildBannerIframeHtml("fs_live"));
+      doc.close();
+      return;
+    }
+  } catch {}
+  ifr.srcdoc = buildBannerIframeHtml("fs_live");
 }
 
 function triggerFullScreenInterstitialStage() {
@@ -3670,17 +3746,18 @@ function triggerFullScreenInterstitialStage() {
 
   mountVisibleAdsterraUnit();
 
-  // If Private DNS / AdBlocker blocks all 3 Adsterra CDNs for 6s -> show 1-tap Smartlink Unlock!
+  // Low-Data & AdBlock Failsafe: if Adsterra CDNs are slow or blocked for 4.5s -> show Sponsor Offer & unlock countdown cleanly!
   clearTimeout(adBlockWatchdog);
   adBlockWatchdog = setTimeout(() => {
     if (!adCountdownStarted) {
       const spn = document.getElementById("adFsSpinner");
       const blk = document.getElementById("adFsBlockedBox");
       if (spn) spn.style.display = "none";
-      if (ist) ist.textContent = "Ad Blocked · Tap Below to Unlock";
+      if (ist) { ist.textContent = "Sponsor Offer Ready"; ist.classList.add("ok"); }
       if (blk) blk.classList.add("show");
+      startFsAdCountdown();
     }
-  }, 6000);
+  }, 4500);
 }
 
 function startFsAdCountdown() {
@@ -4420,7 +4497,7 @@ async function openTmdbPlayer(item, season, episode) {
     year: item.year || "", rating: item.rating || "", poster: item.poster || "",
     backdrop: item.backdrop || "", overview: item.overview || "", genres: item.genres || [],
     season: season || 1, episode: episode || 1, totalSeasons: item.totalSeasons || 1,
-    serverIdx: parseInt(localStorage.getItem("htv_pref_srv_v31") || "0", 10) % SERVERS.length,
+    serverIdx: parseInt(localStorage.getItem("htv_pref_srv_v32") || "0", 10) % SERVERS.length,
     ads: item._adsOverride !== false
   };
   saveWatchHistory(currentPlay);
@@ -4510,10 +4587,11 @@ function renderServerPills() {
   SERVERS.forEach((s, idx) => {
     const b = document.createElement("button");
     b.className = "srv-pill" + ((useBackupMirrors && s.backupSandbox) ? " zpop" : "") + (idx === currentPlay.serverIdx ? " on" : "");
-    b.innerHTML = `${esc(s.name)}<small>${esc(s.tag)}</small>`;
+    const subTag = useBackupMirrors ? (s.backupSandbox ? "0-Popup HD" : "Direct HD") : s.tag;
+    b.innerHTML = `${esc(s.name)}<small>${esc(subTag)}</small>`;
     b.onclick = () => {
       currentPlay.serverIdx = idx;
-      localStorage.setItem("htv_pref_srv_v31", String(idx));
+      localStorage.setItem("htv_pref_srv_v32", String(idx));
       renderServerPills();
       loadSelectedServer();
     };
@@ -4962,9 +5040,15 @@ function closeInstallModal() { document.getElementById("installModal").classList
   document.getElementById("prefAmbientVal").textContent = ambientEnabled ? "ON" : "OFF";
   updateNotifStatusUi();
 
-  // Register Service Worker + Periodic Background Sync for Lock-Screen Notifications
+  // Auto-wipe any legacy pre-v3.2 caches immediately so old v2.8 never returns!
+  if ("caches" in window) {
+    caches.keys().then(keys => keys.forEach(k => {
+      if (k.startsWith("hannutv-pwa-") && k !== "hannutv-pwa-v3.2.0") caches.delete(k);
+    })).catch(() => {});
+  }
+  // Register Zero-HTML-Cache Service Worker + Periodic Background Sync
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(reg => {
+    navigator.serviceWorker.register("./sw.js?v=32", { updateViaCache: "none" }).then(reg => {
       swReg = reg;
       reg.update().catch(() => {});
       if (reg.periodicSync && "Notification" in window && Notification.permission === "granted") {
